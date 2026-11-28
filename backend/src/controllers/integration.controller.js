@@ -55,6 +55,68 @@ const REFS = {
     from: 'rtv_returns',
     order: 'id',
   },
+
+  // RAMS Purchase Reports: what was bought and what was handed on, so the
+  // accounts can check each bill or challan and have it approved. READ ONLY --
+  // nothing here writes, and every figure is one ROMS already holds.
+  //
+  // One row per live receipt on a live line of a PO that is not Deleted.
+  // goes_to_stitching says which RAMS page it belongs on (Warehouse when 0,
+  // Stitching when 1) -- the same tick, reached through the same triple, that
+  // puts a receipt on the Stitching page here. The Incoming No comes in its two
+  // parts, the way every ROMS screen prints it (prefix then number).
+  'purchase-receipts': {
+    select: `r.id, r.line_id, p.id AS po_id, p.company_id, co.name AS company_name,
+             p.vendor_id, v.name AS vendor_name,
+             l.category, l.item_name, l.variant, l.rate AS po_rate,
+             COALESCE(r.unit_metric, l.unit_metric) AS unit_metric,
+             r.received_qty, r.received_rate, r.bill_no,
+             sp.prefix AS incoming_prefix, r.incoming_no,
+             COALESCE(sp.stage, r.direct_stage) AS stage, w.name AS warehouse_name,
+             CASE WHEN op.goes_to_stitching = 1 THEN 1 ELSE 0 END AS goes_to_stitching,
+             r.created_at, r.updated_at`,
+    from: `outbound_po_line_receipts r
+           JOIN outbound_po_lines l ON l.id = r.line_id
+           JOIN outbound_pos p ON p.id = l.po_id
+           JOIN outbound_vendors v ON v.id = p.vendor_id
+           LEFT JOIN companies co ON co.id = p.company_id
+           LEFT JOIN outbound_products op ON op.category = l.category AND op.item_name = l.item_name
+             AND op.unit_metric = l.unit_metric
+           LEFT JOIN stitching_prefixes sp ON sp.id = r.incoming_prefix_id
+           LEFT JOIN warehouses w ON w.id = COALESCE(sp.warehouse_id, r.warehouse_id)`,
+    where: "r.deleted_at IS NULL AND l.deleted_at IS NULL AND p.status <> 'Deleted'",
+    order: 'r.id',
+  },
+  // One row per live challan line -- write-offs and withdrawn challans left
+  // out, since neither is a document anyone bills against. from_stage is the
+  // stage the goods LEFT, whose rate the challan carries (per metre out of
+  // Processing, per dozen after -- rate_unit says which). The PO, vendor and
+  // article are the chain's origin receipt's.
+  'purchase-challans': {
+    select: `e.id, e.challan_no, e.challan_line_no, e.party_name,
+             COALESCE(pe.stage, psp.stage, pr.direct_stage) AS from_stage, e.stage AS to_stage,
+             CASE WHEN e.parent_receipt_id IS NOT NULL THEN 'receipt' ELSE 'entry' END AS parent_src,
+             COALESCE(e.parent_receipt_id, e.parent_entry_id) AS parent_id,
+             sp.prefix AS incoming_prefix, e.incoming_no, e.origin_receipt_id,
+             p.id AS po_id, p.company_id, co.name AS company_name, p.vendor_id, v.name AS vendor_name,
+             l.category, l.item_name, l.variant,
+             e.sent_qty, e.sent_dozens, e.received_qty, e.received_dozens,
+             e.process_rate, e.rate_unit, w.name AS warehouse_name,
+             e.created_at, e.updated_at`,
+    from: `stitching_entries e
+           JOIN outbound_po_line_receipts orr ON orr.id = e.origin_receipt_id
+           JOIN outbound_po_lines l ON l.id = orr.line_id
+           JOIN outbound_pos p ON p.id = l.po_id
+           JOIN outbound_vendors v ON v.id = p.vendor_id
+           LEFT JOIN companies co ON co.id = p.company_id
+           LEFT JOIN stitching_prefixes sp ON sp.id = e.incoming_prefix_id
+           LEFT JOIN warehouses w ON w.id = sp.warehouse_id
+           LEFT JOIN outbound_po_line_receipts pr ON pr.id = e.parent_receipt_id
+           LEFT JOIN stitching_prefixes psp ON psp.id = pr.incoming_prefix_id
+           LEFT JOIN stitching_entries pe ON pe.id = e.parent_entry_id`,
+    where: "e.deleted_at IS NULL AND e.write_off_reason IS NULL AND p.status <> 'Deleted'",
+    order: 'e.id',
+  },
 };
 
 const REFS_PAGE_SIZE = 500;
@@ -67,10 +129,12 @@ async function refs(req, res, next) {
     if (!ref) return res.status(404).json({ message: `Unknown reference — use one of ${Object.keys(REFS).join(', ')}` });
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const pageSize = Math.min(REFS_PAGE_SIZE_MAX, Math.max(1, Number.parseInt(req.query.page_size, 10) || REFS_PAGE_SIZE));
+    // A fixed string from REFS above, never anything from the request.
+    const where = ref.where ? ` WHERE ${ref.where}` : '';
     const [{ rows: [{ total }] }, { rows }] = await Promise.all([
-      db.execute(`SELECT COUNT(*) AS total FROM ${ref.from}`),
+      db.execute(`SELECT COUNT(*) AS total FROM ${ref.from}${where}`),
       db.execute({
-        sql: `SELECT ${ref.select} FROM ${ref.from} ORDER BY ${ref.order} LIMIT ? OFFSET ?`,
+        sql: `SELECT ${ref.select} FROM ${ref.from}${where} ORDER BY ${ref.order} LIMIT ? OFFSET ?`,
         args: [pageSize, (page - 1) * pageSize],
       }),
     ]);

@@ -157,10 +157,134 @@ describe('GET /api/integration/refs/:resource', () => {
   });
 
   test('every reference RAMS reads is served, and nothing else', async () => {
-    for (const r of ['vendors', 'products', 'vendor-codes', 'pos', 'lines', 'rtv']) {
+    for (const r of ['vendors', 'products', 'vendor-codes', 'pos', 'lines', 'rtv', 'purchase-receipts', 'purchase-challans']) {
       expect((await S(request(app).get(`/api/integration/refs/${r}`))).status).toBe(200);
     }
     expect((await S(request(app).get('/api/integration/refs/users'))).status).toBe(404);
+  });
+});
+
+// RAMS Purchase Reports reads what was bought (receipts) and what was handed
+// on between stages (challans), to check each bill and have it approved. Both
+// are read-only, and leave out what nobody bills against.
+describe('GET /api/integration/refs: purchase receipts and challans', () => {
+  const FABRIC = { category: 'Raw Material', item_name: 'Handkerchief - Bundle Fabric' };
+  const CAPS = { category: 'Raw Material', item_name: 'Caps' };
+  let adminId;
+  let panchalId;
+  let poId;
+  let capsLine;
+  let fabricLine;
+
+  // Every row of a reference, across pages, so a busy shared test DB cannot
+  // push this suite's rows off the first page.
+  async function allRows(resource) {
+    const rows = [];
+    for (let page = 1; ; page++) {
+      const res = await S(request(app).get(`/api/integration/refs/${resource}`)).query({ page, page_size: 1000 });
+      expect(res.status).toBe(200);
+      rows.push(...res.body.rows);
+      if (rows.length >= res.body.total || res.body.rows.length === 0) return rows;
+    }
+  }
+  const receipt = (lineId, body) =>
+    A(request(app).post(`/api/outbound-pos/${poId}/lines/${lineId}/receipts`)).send(body);
+  const challan = (body) => A(request(app).post('/api/stitching')).send({
+    parent_src: 'receipt', party_name: 'Dyeing House', challan_type: 'Fresh', challan_no: `CH-${uid()}`, ...body,
+  });
+
+  beforeAll(async () => {
+    const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
+    adminId = login.body.user.id;
+    // A receipt that is checked over at a warehouse names a Warehouse POC.
+    await db.execute({ sql: "INSERT OR IGNORE INTO user_roles (user_id, role) VALUES (?, 'Warehouse_POC')", args: [adminId] });
+    panchalId = Number((await db.execute("SELECT id FROM warehouses WHERE name = 'Panchal'")).rows[0].id);
+    const vendor = await A(request(app).post('/api/outbound-vendors')).send({ name: `Purchase Vend ${uid()}`, articles: [CAPS, FABRIC] });
+    expect(vendor.status).toBe(201);
+    const po = await A(request(app).post('/api/outbound-pos')).send({
+      vendor_id: vendor.body.id, po_date: '2026-09-05',
+      lines: [{ line_no: 1, ...CAPS, qty: 100, rate: 10 }, { line_no: 2, ...FABRIC, qty: 1000, rate: 50 }],
+    });
+    expect(po.status).toBe(201);
+    poId = po.body.id;
+    const detail = await A(request(app).get(`/api/outbound-pos/${poId}`));
+    capsLine = detail.body.lines.find((l) => l.item_name === CAPS.item_name).id;
+    fabricLine = detail.body.lines.find((l) => l.item_name === FABRIC.item_name).id;
+  });
+
+  afterAll(async () => {
+    // stitching_entries holds foreign keys into the receipts other suites clear.
+    await db.execute('DELETE FROM stitching_entries');
+  });
+
+  test('a receipt carries its bill, rate, quantity, Incoming No and which page it belongs on', async () => {
+    const incoming = `IN-${uid()}`;
+    const caps = await receipt(capsLine, {
+      received_qty: 40, received_rate: 10.5, bill_no: `B-${uid()}`, checked_by: adminId, warehouse_id: panchalId, incoming_no: incoming,
+    });
+    expect(caps.status).toBe(201);
+    const fabric = await receipt(fabricLine, {
+      received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
+      qty_in_metres: 100, incoming_no: `G-${uid()}`, incoming_stage: 'Processing',
+    });
+    expect(fabric.status).toBe(201);
+
+    const rows = await allRows('purchase-receipts');
+    const c = rows.find((r) => r.id === caps.body.id);
+    expect(c).toMatchObject({
+      po_id: poId, line_id: capsLine, item_name: 'Caps', received_qty: 40, received_rate: 10.5, po_rate: 10,
+      incoming_no: incoming, incoming_prefix: null, warehouse_name: 'Panchal', goes_to_stitching: 0,
+    });
+    expect(c.vendor_name).toMatch(/^Purchase Vend /);
+    expect(c.bill_no).toMatch(/^B-/);
+    expect(Object.keys(c)).toEqual(expect.arrayContaining(['company_id', 'company_name', 'unit_metric', 'variant', 'created_at', 'updated_at']));
+
+    const f = rows.find((r) => r.id === fabric.body.id);
+    expect(f).toMatchObject({ goes_to_stitching: 1, stage: 'Processing', incoming_prefix: 'PRC', warehouse_name: null });
+  });
+
+  test('a deleted receipt is left out', async () => {
+    const res = await receipt(capsLine, {
+      received_qty: 1, received_rate: 10, bill_no: `B-${uid()}`, checked_by: adminId, warehouse_id: panchalId,
+    });
+    expect(res.status).toBe(201);
+    expect((await A(request(app).delete(`/api/outbound-pos/${poId}/lines/${capsLine}/receipts/${res.body.id}`))).status).toBe(200);
+    expect((await allRows('purchase-receipts')).find((r) => r.id === res.body.id)).toBeUndefined();
+  });
+
+  test('a challan carries the stage it left, its rate and unit, and the origin PO and article', async () => {
+    const lot = await receipt(fabricLine, {
+      received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
+      qty_in_metres: 100, incoming_no: `G-${uid()}`, incoming_stage: 'Processing',
+    });
+    const sent = await challan({ parent_id: lot.body.id, sent_qty: 60, received_qty: 58, received_dozens: 58, process_rate: 7 });
+    expect(sent.status).toBe(201);
+
+    const row = (await allRows('purchase-challans')).find((r) => r.id === sent.body.id);
+    expect(row).toMatchObject({
+      party_name: 'Dyeing House', from_stage: 'Processing', to_stage: 'Stitching', parent_src: 'receipt', parent_id: lot.body.id,
+      origin_receipt_id: lot.body.id, po_id: poId, item_name: FABRIC.item_name,
+      sent_qty: 60, received_qty: 58, received_dozens: 58, process_rate: 7, rate_unit: 'metre', incoming_prefix: 'STC',
+    });
+    expect(row.challan_no).toMatch(/^CH-/);
+  });
+
+  test('write-offs and withdrawn challans are left out', async () => {
+    const lot = await receipt(fabricLine, {
+      received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
+      qty_in_metres: 100, incoming_no: `G-${uid()}`, incoming_stage: 'Processing',
+    });
+    const off = await A(request(app).post('/api/stitching/write-off')).send({
+      parent_src: 'receipt', parent_id: lot.body.id, qty: 5, reason: 'water damage',
+    });
+    expect(off.status).toBe(201);
+    const wrong = await challan({ parent_id: lot.body.id, sent_qty: 10, received_qty: 10, received_dozens: 10, process_rate: 7 });
+    expect(wrong.status).toBe(201);
+    expect((await A(request(app).post(`/api/stitching/${wrong.body.id}/remove`)).send({ reason: 'wrong PO' })).status).toBe(200);
+
+    const ids = (await allRows('purchase-challans')).map((r) => r.id);
+    expect(ids).not.toContain(off.body.id);
+    expect(ids).not.toContain(wrong.body.id);
   });
 });
 
