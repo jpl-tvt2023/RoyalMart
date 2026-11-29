@@ -63,6 +63,17 @@ const urlHasFilters = (params) => {
 const expiryPickupLabel = (vendorTab) =>
   vendorTab ? (usesPickupDate(vendorTab) ? 'Pickup Date' : 'Expiry Date') : 'Expiry/Pickup Date';
 
+// A naive UTC DB timestamp ('2026-11-29 08:35:00') as IST 'YYYY-MM-DD HH:MM',
+// for the XLSX — the screen shows the same instant through formatDateTime.
+// IST is a fixed +05:30 (no DST), so a plain offset is exact.
+const istStamp = (utc) => {
+  if (!utc) return '';
+  const d = new Date(String(utc).replace(' ', 'T') + 'Z');
+  if (isNaN(d.getTime())) return '';
+  return new Date(d.getTime() + 330 * 60000).toISOString().slice(0, 16).replace('T', ' ');
+};
+const EXPORT_TIMESTAMP_KEYS = new Set(['updated_at', 'office_poc_assigned_at']);
+
 const buildColumns = (vendorTab) => {
   const cols = [
     { key: 'po_date',            label: 'Order Date' },
@@ -350,16 +361,24 @@ export default function OrderSummaryList() {
         return;
       }
       // Derive export columns from the same definition the table renders (master
-      // set, so Vendor + Last Updated are always included), then append the blank
-      // Material Dispatch filler. Keeps the file in lockstep with the on-screen columns.
+      // set, so Vendor + Last Updated are always included), then add the
+      // export-only extras: when the Office POC was assigned (derived from the
+      // audit log server-side) right after Office POC, and the blank Material
+      // Dispatch filler at the end. Keeps the file in lockstep with the on-screen columns.
+      // Timestamps (Last Updated, the assignment) are written as IST 'YYYY-MM-DD HH:MM'.
+      const base = buildColumns(null);
+      const at = base.findIndex(c => c.key === 'office_poc_name') + 1;
       const exportCols = [
-        ...buildColumns(null),
+        ...base.slice(0, at),
+        { key: 'office_poc_assigned_at', label: 'Date of Assign - Office POC' },
+        ...base.slice(at),
         { key: null, label: 'Material Dispatch' },
       ];
       const headers = exportCols.map(c => c.label);
       const data = rows.map(r => exportCols.map(c => {
         if (c.key == null) return '';
         const v = r[c.key];
+        if (EXPORT_TIMESTAMP_KEYS.has(c.key)) return istStamp(v);
         return v == null ? '' : v;
       }));
       // Lead with the headline total quantity, then a spacer, then the table.

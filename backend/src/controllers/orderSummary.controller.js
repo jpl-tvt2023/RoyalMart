@@ -149,6 +149,18 @@ async function list(req, res, next) {
              ub.name AS updated_by_name,
              (SELECT COUNT(*)            FROM marketplace_po_lines WHERE po_id = p.po_id) AS line_count,
              (SELECT COALESCE(SUM(qty),0) FROM marketplace_po_lines WHERE po_id = p.po_id) AS total_qty,
+             -- When the current Office POC was assigned (UTC, like updated_at),
+             -- for the XLSX export. Not stored: read off the latest audit diff
+             -- that set office_poc (updateOne and bulkUpdate both log one). Blank
+             -- when nobody is assigned, or the assignment predates field diffs (029).
+             CASE WHEN p.office_poc IS NULL THEN NULL ELSE (
+               SELECT a.timestamp
+               FROM audit_logs a, json_each(a.changes) c
+               WHERE a.entity_type = 'marketplace_po' AND a.entity_ref = p.po_id
+                 AND json_extract(c.value, '$.field') = 'office_poc'
+                 AND json_extract(c.value, '$.new') IS NOT NULL
+               ORDER BY a.timestamp DESC, a.id DESC LIMIT 1
+             ) END AS office_poc_assigned_at,
              -- On the RTV page right now (092): it qualifies and has its row.
              -- The GRN page highlights these, and warns before a save that
              -- would take one off.
