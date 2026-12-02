@@ -158,7 +158,7 @@ async function todayCount() {
 // countId is today's count, or null before the day's first scan.
 async function progressOf(countId) {
   const id = countId ?? 0;
-  const [groups, scannedHere, floors, total] = await Promise.all([
+  const [groups, scannedHere, floors, total, byOperator] = await Promise.all([
     db.execute({
       sql: `WITH ${STATE_CTES},
               kf AS (SELECT s.label_key, MAX(c.seq) AS last_fin
@@ -186,6 +186,13 @@ async function progressOf(countId) {
     }),
     db.execute('SELECT id, name FROM floors'),
     db.execute({ sql: 'SELECT COUNT(*) AS n FROM stock_count_scans WHERE count_id = ?', args: [id] }),
+    // Who scanned how many today. The day's total spans every person and
+    // device, so each operator sees their own share of it.
+    db.execute({
+      sql: `SELECT scanned_by, COUNT(*) AS n FROM stock_count_scans WHERE count_id = ?
+             GROUP BY scanned_by ORDER BY n DESC, scanned_by`,
+      args: [id],
+    }),
   ]);
 
   const floorName = new Map(floors.rows.map((f) => [num(f.id), f.name]));
@@ -222,6 +229,7 @@ async function progressOf(countId) {
   const found = floorsOut.reduce((n, f) => n + f.found, 0);
   return {
     scanned: num(total.rows[0].n),
+    by_operator: byOperator.rows.map((r) => ({ operator: r.scanned_by, scanned: num(r.n) })),
     expected,
     found,
     to_go: expected - found,

@@ -188,7 +188,7 @@ describe('Stock counts — day 1 (the baseline)', () => {
     expect(res.body.today).toBe(fx.today);
     expect(res.body.count).toBeNull();
     expect(res.body.last_finished).toBeNull();
-    expect(res.body.progress).toMatchObject({ scanned: 0, expected: 5, found: 0, to_go: 5 });
+    expect(res.body.progress).toMatchObject({ scanned: 0, by_operator: [], expected: 5, found: 0, to_go: 5 });
     // Nothing scanned yet, so nothing has a floor.
     expect(res.body.progress.by_floor).toEqual([
       { floor_id: null, floor_name: null, expected: 5, found: 0, scanned_here: 0, to_go: 5 },
@@ -272,6 +272,8 @@ describe('Stock counts — day 1 (the baseline)', () => {
     expect(res.body.count.id).toBe(counts.c1);
     const p = res.body.progress;
     expect(p).toMatchObject({ scanned: 3, expected: 5, found: 3, to_go: 2 });
+    // Everyone's scans add up to the day's total.
+    expect(p.by_operator).toEqual([{ operator: OP, scanned: 3 }]);
     const f1 = p.by_floor.find((f) => f.floor_id === fx.floor1);
     const none = p.by_floor.find((f) => f.floor_id === null);
     // A pack found today counts on the floor it was found on. Box 2 and carton

@@ -250,6 +250,8 @@ export default function StockCountPanel({ operator, floors }) {
   const style = card ? CARD_STYLE[card.kind] : null;
   const CardIcon = style?.Icon;
   const todayLabel = data?.today ? formatDate(data.today) : 'Today';
+  // The operator as the server stores it (normOperator), to mark your own row.
+  const me = String(operator || '').trim().replace(/\s+/g, ' ');
 
   return (
     <div className="space-y-4">
@@ -348,6 +350,21 @@ export default function StockCountPanel({ operator, floors }) {
           <Stat label="Expected" value={p.expected} hint="in stock or new" />
           <Stat label="To go" value={p.to_go} strong={p.to_go > 0} />
         </div>
+
+        {/* Scanned today is everyone's total, on every floor and device. */}
+        {p.by_operator?.length > 0 && (
+          <p className="text-xs text-gray-600">
+            <span className="text-gray-500">Scanned by: </span>
+            {p.by_operator.map((o, i) => (
+              <span key={o.operator}>
+                {i > 0 && ' · '}
+                <span className={o.operator === me ? 'font-semibold text-[#003049]' : ''}>
+                  {o.operator}{o.operator === me ? ' (you)' : ''} {o.scanned}
+                </span>
+              </span>
+            ))}
+          </p>
+        )}
 
         {p.by_floor.length > 0 && (
           <div className="overflow-x-auto">
