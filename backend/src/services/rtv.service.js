@@ -29,13 +29,21 @@ const DELIVERED_VALUES = ['Yes', 'No'];
 // The format rule (alphanumeric, <= 50) stays on regardless.
 const CN_RULES_ENFORCED = false;
 
+// The smallest shortfall that counts as a return (client). Below it a short
+// receipt is not captured: no RTV row is opened and no number taken. Rows
+// opened before this rule for smaller shortfalls are kept, not deleted -- they
+// just no longer qualify, so they are hidden and closed to edits, and come back
+// with their number and details if the qty is raised to this again.
+const RTV_MIN_DISCREPANCY_QTY = 30;
+
 // A PO is on the RTV page while it is not Deleted and the GRN page says the
-// goods came back: the whole shipment refused, or some of it short on receipt.
-// Correlates on the alias `p` (marketplace_pos).
-const QUALIFIES_SQL = `(p.status <> 'Deleted' AND (p.grn_status = '${RETURNED_TO_VENDOR}' OR COALESCE(p.discrepancy_qty, 0) > 0))`;
+// goods came back: the whole shipment refused, or at least
+// RTV_MIN_DISCREPANCY_QTY short on receipt. Correlates on the alias `p`
+// (marketplace_pos).
+const QUALIFIES_SQL = `(p.status <> 'Deleted' AND (p.grn_status = '${RETURNED_TO_VENDOR}' OR COALESCE(p.discrepancy_qty, 0) >= ${RTV_MIN_DISCREPANCY_QTY}))`;
 
 const rtvQualifies = (po) => po != null && po.status !== 'Deleted'
-  && (po.grn_status === RETURNED_TO_VENDOR || Number(po.discrepancy_qty || 0) > 0);
+  && (po.grn_status === RETURNED_TO_VENDOR || Number(po.discrepancy_qty || 0) >= RTV_MIN_DISCREPANCY_QTY);
 
 // The row's DN: the GRN page's Discrepancy Number when there is one, else the
 // one typed on the RTV page (a fully returned shipment's GRN DN is always
@@ -55,5 +63,5 @@ const effectiveStatus = ({ status, grn_dn, dn_number }) => status || (dnOf({ grn
 
 module.exports = {
   RETURNED_TO_VENDOR, RTV_BOOKED, DN_YES, DN_DISPOSED, RTV_STATUSES, BLANK_STATUS, DELIVERED_VALUES,
-  CN_RULES_ENFORCED, QUALIFIES_SQL, DN_SQL, EFFECTIVE_STATUS_SQL, rtvQualifies, effectiveStatus, dnOf,
+  CN_RULES_ENFORCED, QUALIFIES_SQL, RTV_MIN_DISCREPANCY_QTY, DN_SQL, EFFECTIVE_STATUS_SQL, rtvQualifies, effectiveStatus, dnOf,
 };

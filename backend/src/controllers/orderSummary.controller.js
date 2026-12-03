@@ -567,7 +567,8 @@ async function updateOne(req, res, next) {
         discrepancy_number: nextDiscrepancyNumber, note: nextNote, delivery_code: nextDeliveryCode,
         party_name: nextPartyName,
       }, ORDER_SUMMARY_FIELDS);
-      // Returned to Vendor, or short on receipt: the goods are owed back, so the
+      // Returned to Vendor, or short on receipt by at least
+      // RTV_MIN_DISCREPANCY_QTY (a smaller shortfall is not captured): the goods are owed back, so the
       // PO gets its RTV row -- numbered the first time, in this transaction. A
       // PO that stops qualifying keeps its row; it just drops off the RTV page.
       if (rtvQualifies({ status: nextStatus, grn_status: nextGrnStatus, discrepancy_qty: nextDiscrepancyQty })) {

@@ -7,7 +7,8 @@ import { rtvQualifies, rtvRowError, RTV_STATUSES, BLANK_STATUS, NOTE_MAX, CN_RUL
 describe('rtvQualifies', () => {
   test('returned to vendor, or short on receipt, and not deleted', () => {
     expect(rtvQualifies({ status: 'Closed', grn_status: 'Returned to Vendor' })).toBe(true);
-    expect(rtvQualifies({ status: 'Closed', grn_status: 'Delivered - GRN Received', discrepancy_qty: 2 })).toBe(true);
+    expect(rtvQualifies({ status: 'Closed', grn_status: 'Delivered - GRN Received', discrepancy_qty: 30 })).toBe(true);
+    expect(rtvQualifies({ status: 'Closed', grn_status: 'Delivered - GRN Received', discrepancy_qty: 29 })).toBe(false);
     expect(rtvQualifies({ status: 'Closed', grn_status: 'Delivered - GRN Received', discrepancy_qty: 0 })).toBe(false);
     expect(rtvQualifies({ status: 'Closed', grn_status: 'Pending', discrepancy_qty: '' })).toBe(false);
     expect(rtvQualifies({ status: 'Deleted', grn_status: 'Returned to Vendor' })).toBe(false);

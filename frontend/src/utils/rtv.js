@@ -21,10 +21,15 @@ export const STATUS_COLORS = {
   [DN_DISPOSED]: 'gray',
 };
 
+// Twin of RTV_MIN_DISCREPANCY_QTY: the smallest shortfall that counts as a
+// return. Below it a short receipt gets no RTV row.
+export const RTV_MIN_DISCREPANCY_QTY = 30;
+
 // Twin of rtvQualifies: a PO is on the RTV page while it is not Deleted and the
-// GRN page says the goods came back -- refused whole, or short on receipt.
+// GRN page says the goods came back -- refused whole, or at least
+// RTV_MIN_DISCREPANCY_QTY short on receipt.
 export const rtvQualifies = (po) => po != null && po.status !== 'Deleted'
-  && (po.grn_status === RETURNED_TO_VENDOR || Number(po.discrepancy_qty || 0) > 0);
+  && (po.grn_status === RETURNED_TO_VENDOR || Number(po.discrepancy_qty || 0) >= RTV_MIN_DISCREPANCY_QTY);
 
 // The columns after Status, which DN - Disposed clears. Twin of AFTER_STATUS.
 // All but the Note: the row's own remark, which Disposed leaves alone.
