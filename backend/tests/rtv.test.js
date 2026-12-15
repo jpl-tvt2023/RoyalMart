@@ -20,10 +20,10 @@ const rtvFor = async (poId, query = {}) => (await listRtv(query)).body.rows.find
 
 // A dispatched marketplace PO of 5 units, with a bill on it -- everything the
 // RTV page reads off the Builty page is there to be read.
-async function shipped(vendor = 'Blinkit') {
+async function shipped(vendor = 'Blinkit', qty = 5) {
   const created = await A(request(app).post('/api/marketplace-pos')).send({
     vendor, vendor_po_id: `RTV-${uid()}`, po_date: '2026-09-01', city: 'Delhi',
-    lines: [{ line_no: 1, item_code: 'ITEM-1', qty: 5 }],
+    lines: [{ line_no: 1, item_code: 'ITEM-1', qty }],
   });
   expect(created.status).toBe(201);
   const poId = created.body.po_id;
@@ -288,6 +288,32 @@ describe('Filtering the RTV page', () => {
 
     const counts = await A(request(app).get('/api/rtv/counts-by-vendor')).query({ status: 'RTV Booked' });
     const listed = await listRtv({ vendor: 'Blinkit', status: 'RTV Booked' });
+    expect(counts.body.counts.Blinkit).toBe(listed.body.total);
+  });
+
+  test('by short qty: at least N, Returned to Vendor always shown, all/absent unfiltered', async () => {
+    const big = await shipped('Blinkit', 40);
+    const bigShort = await patchSummary(big, {
+      grn_status: 'Delivered - GRN Received', grn_date: '2026-09-05', grn_qty: 10,
+      grn_number: `GRN${uid()}`, discrepancy_qty: 30, discrepancy_number: `DN${uid()}`,
+    });
+    expect(bigShort.status).toBe(200);
+    const small = await shipped();
+    await short(small);
+    const back = await shipped();
+    await returned(back);
+
+    const ids = async (query) => (await listRtv({ vendor: 'Blinkit', status: '', ...query })).body.rows.map(r => r.po_id);
+    const filtered = await ids({ short_qty: '30' });
+    expect(filtered).toEqual(expect.arrayContaining([big, back]));
+    expect(filtered).not.toContain(small);
+    expect(await ids({ short_qty: '31' })).not.toContain(big);
+    for (const q of [{ short_qty: 'all' }, {}]) {
+      expect(await ids(q)).toEqual(expect.arrayContaining([big, small, back]));
+    }
+
+    const counts = await A(request(app).get('/api/rtv/counts-by-vendor')).query({ short_qty: '30' });
+    const listed = await listRtv({ vendor: 'Blinkit', short_qty: '30' });
     expect(counts.body.counts.Blinkit).toBe(listed.body.total);
   });
 });
