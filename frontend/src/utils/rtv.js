@@ -21,6 +21,10 @@ export const STATUS_COLORS = {
   [DN_DISPOSED]: 'gray',
 };
 
+// Twin of RTV_SHORT_QTY_MIN: the Short Qty filter's default -- shortfalls of at
+// least this many. A view filter only; smaller ones keep their RTV row.
+export const RTV_SHORT_QTY_MIN = 30;
+
 // Twin of rtvQualifies: a PO is on the RTV page while it is not Deleted and the
 // GRN page says the goods came back -- refused whole, or short on receipt.
 export const rtvQualifies = (po) => po != null && po.status !== 'Deleted'

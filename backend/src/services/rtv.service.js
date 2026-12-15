@@ -29,6 +29,12 @@ const DELIVERED_VALUES = ['Yes', 'No'];
 // The format rule (alphanumeric, <= 50) stays on regardless.
 const CN_RULES_ENFORCED = false;
 
+// The RTV page's Short Qty filter opens on shortfalls of at least this many
+// (client, B147). A view filter only: a smaller shortfall still qualifies and
+// keeps its RTV row -- the user picks "All" to see it. Returned to Vendor rows
+// show under either option. Twin in frontend/src/utils/rtv.js.
+const RTV_SHORT_QTY_MIN = 30;
+
 // A PO is on the RTV page while it is not Deleted and the GRN page says the
 // goods came back: the whole shipment refused, or some of it short on receipt.
 // Correlates on the alias `p` (marketplace_pos).
@@ -55,5 +61,5 @@ const effectiveStatus = ({ status, grn_dn, dn_number }) => status || (dnOf({ grn
 
 module.exports = {
   RETURNED_TO_VENDOR, RTV_BOOKED, DN_YES, DN_DISPOSED, RTV_STATUSES, BLANK_STATUS, DELIVERED_VALUES,
-  CN_RULES_ENFORCED, QUALIFIES_SQL, DN_SQL, EFFECTIVE_STATUS_SQL, rtvQualifies, effectiveStatus, dnOf,
+  CN_RULES_ENFORCED, RTV_SHORT_QTY_MIN, QUALIFIES_SQL, DN_SQL, EFFECTIVE_STATUS_SQL, rtvQualifies, effectiveStatus, dnOf,
 };

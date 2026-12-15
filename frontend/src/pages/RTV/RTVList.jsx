@@ -24,7 +24,7 @@ import { isValidDateString } from '../../utils/dateValidation';
 import { checkerOptionsFor } from '../../utils/checkers';
 import {
   RTV_STATUSES, RTV_BOOKED, DN_YES, DN_DISPOSED, BLANK_STATUS, DELIVERED_VALUES, STATUS_COLORS,
-  AFTER_STATUS, NOTE_MAX, rtvRowError,
+  AFTER_STATUS, NOTE_MAX, RTV_SHORT_QTY_MIN, rtvRowError,
 } from '../../utils/rtv';
 
 // RTV — goods a marketplace sends back, tracked until they are back in the
@@ -48,11 +48,16 @@ const DEFAULT_STATUS_SELECTION = [RTV_BOOKED, DN_YES, BLANK_STATUS];
 const statusFilterLabel = (v) => (v === BLANK_STATUS ? 'Not set' : v);
 const NONE_SELECTED = '__none_selected__';
 
-// v2 of the filter shape: v1 opened with every status ticked. Bump the session
-// key if it changes.
+// Short Qty: every row, or only shortfalls of RTV_SHORT_QTY_MIN or more (the
+// default, B147). Returned to Vendor rows show under either.
+const SHORT_QTY_ALL = 'all';
+
+// v3 of the filter shape: v1 opened with every status ticked, v2 had no Short
+// Qty. Bump the session key if it changes.
 const defaultFilters = () => ({
   q: '',
   status: [...DEFAULT_STATUS_SELECTION],
+  short_qty: String(RTV_SHORT_QTY_MIN),
   city: '',
   inward_courier_id: '',
   cn_date_from: '',
@@ -98,7 +103,7 @@ export default function RTVList() {
 
   const [vendorTabs, setVendorTabs] = useState([]);
   const [vendorTab, setVendorTab] = useSessionState('rtv.vendorTab', 'Blinkit');
-  const [filters, setFilters] = useSessionState('rtv.filters.v2', defaultFilters);
+  const [filters, setFilters] = useSessionState('rtv.filters.v3', defaultFilters);
   const [sort, setSort] = useSessionState('rtv.sort', { key: 'rtv_no', dir: 'desc' });
   const [page, setPage] = useSessionState('rtv.page', 1);
   const [pageSize, setPageSize] = useState(() => loadPersistedPageSize('rtv', 25));
@@ -523,6 +528,18 @@ export default function RTVList() {
               allLabel="All statuses"
               labelOf={statusFilterLabel}
             />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-gray-600 mb-1">Short Qty</label>
+            <select
+              value={filters.short_qty}
+              onChange={e => setFilter('short_qty', e.target.value)}
+              title="Returned to Vendor rows show under either option"
+              className={inputCls}
+            >
+              <option value={SHORT_QTY_ALL}>All</option>
+              <option value={String(RTV_SHORT_QTY_MIN)}>≥ {RTV_SHORT_QTY_MIN}</option>
+            </select>
           </div>
           <div>
             <label className="block text-xs font-medium text-gray-600 mb-1">City</label>
