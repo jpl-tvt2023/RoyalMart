@@ -190,7 +190,7 @@ describe('Stock counts — day 1 (the baseline)', () => {
     expect(res.body.last_finished).toBeNull();
     // Five stickers exist, but none has been scanned: a sticker counts only
     // from its first scan, so nothing is expected.
-    expect(res.body.progress).toMatchObject({ scanned: 0, expected: 0, found: 0, to_go: 0 });
+    expect(res.body.progress).toMatchObject({ scanned: 0, by_operator: [], expected: 0, found: 0, to_go: 0 });
     expect(res.body.progress.by_floor).toEqual([]);
     expect(res.body.progress.by_article).toEqual([]);
   });
@@ -274,6 +274,8 @@ describe('Stock counts — day 1 (the baseline)', () => {
     // Expected = in stock on the last finished day, and there is none yet.
     // Box 2 and carton 1, never scanned, are in no figure and have no row.
     expect(p).toMatchObject({ scanned: 3, expected: 0, found: 0, to_go: 0 });
+    // Everyone's scans add up to the day's total.
+    expect(p.by_operator).toEqual([{ operator: OP, scanned: 3 }]);
     expect(p.by_floor).toEqual([
       { floor_id: fx.floor1, floor_name: fx.floor1Name, expected: 0, found: 0, scanned_here: 3, to_go: 0 },
     ]);
