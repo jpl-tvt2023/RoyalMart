@@ -33,7 +33,7 @@ const TITLES = [
   ['/outbound/stitching', 'Stitching'],
   ['/outbound/vendors', 'Outbound Vendors'],
   ['/stock/rates', 'Stock Rates'],
-  ['/stock', 'Stock'],
+  ['/stock', 'Current Stock'],
 ];
 
 function resolveTitle(pathname) {

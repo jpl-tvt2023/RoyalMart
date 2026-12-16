@@ -691,7 +691,7 @@ describe('Barcode Station — keys, lookup and list', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ total: 2, page: 1, page_size: 25 });
     expect(res.body.rows.map(r => r.id)).toEqual([draft.id, batch.id]);
-    expect(res.body.rows[1]).toMatchObject({ key_count: 60, print_count: 0, printed_at: null, scanned_count: 0, is_generated: true });
+    expect(res.body.rows[1]).toMatchObject({ key_count: 60, print_count: 0, printed_at: null, printed_by: null, scanned_count: 0, is_generated: true });
     for (const row of res.body.rows) expect(row).not.toHaveProperty('key_preview');
     // Not one of the batch's keys appears anywhere in the response.
     const body = JSON.stringify(res.body);
@@ -738,6 +738,7 @@ describe('Barcode Station — printing', () => {
     expect(res.body.label).toEqual({ width_mm: 152, height_mm: 51, per_page: 1, gap_mm: 0, margin_mm: 0 });
     expect(res.body.batch).toMatchObject({ id: batch.id, print_count: 1, scanned_count: 0 });
     expect(res.body.batch.printed_at).toEqual(expect.any(String));
+    expect(res.body.batch.printed_by).toBe('Ramesh');
 
     const stationUser = await barcodeStationUser();
     const logged = await printsOf(batch.id);
@@ -746,7 +747,7 @@ describe('Barcode Station — printing', () => {
     expect(logged[0].description).toMatch(/^Ramesh printed all 12 labels of label batch #\d+ /);
 
     const list = await asStation(request(app).get('/api/station/batches')).query({ id: batch.id });
-    expect(list.body.rows[0]).toMatchObject({ print_count: 1, printed_at: res.body.batch.printed_at });
+    expect(list.body.rows[0]).toMatchObject({ print_count: 1, printed_at: res.body.batch.printed_at, printed_by: 'Ramesh' });
   });
 
   test('a second print is refused with a 409 and not logged -- station or Admin', async () => {
@@ -796,6 +797,7 @@ describe('Barcode Station — printing', () => {
     expect(logged).toHaveLength(1);
     expect(Number(logged[0].user_id)).toBe(fx.adminId);
     expect(logged[0].description).toMatch(new RegExp(`^${fx.adminName} printed all 2 labels `));
+    expect(res.body.batch.printed_by).toBe(fx.adminName);
 
     const station = await stationPrint(b.id, { operator: OPERATOR });
     expect(station.status).toBe(409);

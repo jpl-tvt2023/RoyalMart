@@ -2,7 +2,7 @@ import {
   describe, test, expect, beforeAll, afterAll, vi,
 } from 'vitest';
 import {
-  isIOS, visibleCrop, preferredBackCamera, cameraErrorMessage,
+  isIOS, visibleCrop, preferredBackCamera, cameraErrorMessage, printedText,
 } from '../stationHelpers';
 
 // The camera scanner's pure helpers. The camera itself cannot run in jsdom, so
@@ -112,5 +112,17 @@ describe('cameraErrorMessage', () => {
   test('anything else falls back to a generic message', () => {
     expect(cameraErrorMessage(err('NotFoundError'), true)).toBe('No camera was found on this device.');
     expect(cameraErrorMessage(err('Whatever'), false)).toBe('The camera could not be started on this browser.');
+  });
+});
+
+describe('printedText -- the note under a printed batch', () => {
+  test('when and by whom, each only when known', () => {
+    // A naive DB timestamp is UTC: 07:23 UTC is 12:53 pm IST.
+    const both = printedText({ printed_at: '2026-12-16 07:23:00', printed_by: 'Ramesh' });
+    expect(both).toMatch(/^These barcodes have already been printed on .*16.*Dec.*2026.* by Ramesh$/);
+    expect(both).toMatch(/12:53/);
+    expect(printedText({ printed_at: '2026-12-16 07:23:00', printed_by: null })).not.toMatch(/ by /);
+    expect(printedText({})).toBe('These barcodes have already been printed');
+    expect(printedText(null)).toBe('These barcodes have already been printed');
   });
 });

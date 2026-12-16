@@ -38,7 +38,7 @@ export default function StockPage() {
   return (
     <AppShell>
       <div className="mb-4">
-        <h1 className="text-2xl font-bold text-[#003049]">Stock</h1>
+        <h1 className="text-2xl font-bold text-[#003049]">Current Stock</h1>
         <p className="text-gray-500 text-sm">{current.subtitle}</p>
       </div>
 

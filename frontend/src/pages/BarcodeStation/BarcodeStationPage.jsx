@@ -13,7 +13,7 @@ import KeysModal from './KeysModal';
 import PrintLabelsModal from './PrintLabelsModal';
 import PrintPortal from './PrintPortal';
 import StockCountPanel from './StockCountPanel';
-import { fieldsOf, inputCls, openPrintSheet } from './stationHelpers';
+import { fieldsOf, inputCls, openPrintSheet, printedText } from './stationHelpers';
 import {
   getStationToken, getOperator, setOperator, onStationSignedOut, endStationSession,
   getStationOptions, listLabelBatches, createLabelBatch, deleteLabelBatch, generateLabelBatch, findLabelKey,
@@ -592,7 +592,7 @@ function PrintedNote({ batch }) {
   if (!isPrinted(batch)) return null;
   return (
     <p className="text-xs text-gray-500 mt-0.5">
-      {ALREADY_PRINTED}{batch.printed_at ? ` on ${formatDateTime(batch.printed_at)}` : ''}
+      {printedText(batch)}
     </p>
   );
 }
