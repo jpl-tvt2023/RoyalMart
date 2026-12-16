@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, ClipboardList, Package, Truck, ClipboardCheck, Timer,
   Tag, Settings, Users, SlidersHorizontal,
-  ShoppingCart, PackageSearch, PackageOpen, Send, Store, Building2, Boxes, Scissors, Undo2, IndianRupee,
+  ShoppingCart, PackageSearch, PackageOpen, Send, Store, Building2, Boxes, Scissors, Undo2, IndianRupee, Warehouse,
 } from 'lucide-react';
 
 export const ROLES = {
@@ -119,8 +119,17 @@ export const NAV = [
         description: 'Stage-wise tracking, Processing through to our warehouses',
         roles: ALL_ROLES,
       },
+    ],
+  },
+  {
+    // Barcode Station stock (102, 109): what the daily counts found, and what
+    // it is worth. Stock Rates is Admin/Owner only, so Employees see just
+    // Current Stock here.
+    label: 'Stocks',
+    icon: Warehouse,
+    children: [
       {
-        label: 'Stock',
+        label: 'Current Stock',
         path: '/stock',
         icon: Boxes,
         description: 'Stickered stock from the daily counts',

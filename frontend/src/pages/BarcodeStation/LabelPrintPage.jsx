@@ -3,10 +3,9 @@ import { Link, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { ArrowLeft, Printer } from 'lucide-react';
 import StickerPages from './StickerPages';
-import { loadKeyEncoder, toPrintJob } from './stationHelpers';
+import { loadKeyEncoder, printedText, toPrintJob } from './stationHelpers';
 import { getLabelBatchKeysAdmin, printLabelBatchAdmin } from '../../api/labelBatches.api';
 import { ALREADY_PRINTED, articleLabel, isPrinted } from '../../utils/barcodeStation';
-import { formatDateTime } from '../../utils/formatters';
 import { useAuth } from '../../context/AuthContext';
 import { useRBAC } from '../../hooks/useRBAC';
 
@@ -133,8 +132,7 @@ export default function LabelPrintPage() {
         </button>
         {printed && (
           <p className="w-full text-sm text-gray-600">
-            {ALREADY_PRINTED}
-            {batch.printed_at ? ` on ${formatDateTime(batch.printed_at)}` : ''}. A batch prints only once.
+            {printedText(batch)}. A batch prints only once.
           </p>
         )}
         <p className="w-full text-xs text-gray-500">

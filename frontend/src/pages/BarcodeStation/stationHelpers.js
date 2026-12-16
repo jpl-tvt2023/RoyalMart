@@ -1,7 +1,13 @@
 // Non-component helpers shared by the Barcode Station pages. Kept out of the
 // .jsx files so those export only components (react-refresh).
 
-import { labelPageHeight } from '../../utils/barcodeStation';
+import { ALREADY_PRINTED, labelPageHeight } from '../../utils/barcodeStation';
+import { formatDateTime } from '../../utils/formatters';
+
+// "These barcodes have already been printed on 16 Dec 2026, 12:53 pm by
+// Ramesh" -- when and by whom, each only when the batch row carries it
+// (printed_at / printed_by are derived from the first print's audit row).
+export const printedText = (b) => `${ALREADY_PRINTED}${b?.printed_at ? ` on ${formatDateTime(b.printed_at)}` : ''}${b?.printed_by ? ` by ${b.printed_by}` : ''}`;
 
 export const inputCls = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30';
 

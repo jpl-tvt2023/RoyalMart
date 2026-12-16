@@ -289,6 +289,7 @@ async function scan(req, res, next) {
     // last scan on an earlier day.
     const todayFloor = new Map();
     const earlierFloor = new Map();
+    const firstScan = new Map(); // key -> the day's first scan: { scanned_at, scanned_by }
     try {
       // One clock for the whole batch, so a scan at midnight cannot straddle
       // two days.
@@ -304,10 +305,14 @@ async function scan(req, res, next) {
         || (await tx.execute({ sql: `SELECT ${COUNT_COLS} FROM stock_counts WHERE count_date = ?`, args: [day] })).rows[0]);
 
       const todays = await tx.execute({
-        sql: `SELECT label_key, floor_id FROM stock_count_scans WHERE count_id = ? AND label_key IN (${marks})`,
+        sql: `SELECT label_key, floor_id, scanned_by, scanned_at FROM stock_count_scans
+               WHERE count_id = ? AND label_key IN (${marks})`,
         args: [count.id, ...keys],
       });
-      for (const r of todays.rows) todayFloor.set(Number(r.label_key), num(r.floor_id));
+      for (const r of todays.rows) {
+        todayFloor.set(Number(r.label_key), num(r.floor_id));
+        firstScan.set(Number(r.label_key), { scanned_at: r.scanned_at, scanned_by: r.scanned_by });
+      }
       const earlier = await tx.execute({
         sql: `SELECT k.label_key,
                      (SELECT s.floor_id
@@ -330,10 +335,11 @@ async function scan(req, res, next) {
         sql: `INSERT INTO stock_count_scans (count_id, label_key, floor_id, scanned_by)
               SELECT ?, k.label_key, ?, ? FROM label_keys k WHERE k.label_key IN (${marks})
               ON CONFLICT (count_id, label_key) DO NOTHING
-              RETURNING label_key`,
+              RETURNING label_key, scanned_at, scanned_by`,
         args: [count.id, floorId, operator, ...keys],
       });
       inserted = new Set(rows.map((r) => Number(r.label_key)));
+      for (const r of rows) firstScan.set(Number(r.label_key), { scanned_at: r.scanned_at, scanned_by: r.scanned_by });
 
       if (created && !inserted.size) {
         // Only unknown keys: no count for the day. An empty finished day would
@@ -371,8 +377,12 @@ async function scan(req, res, next) {
     const results = keys.map((key) => {
       const pack = byKey.get(key);
       if (!pack) return { key: String(key), status: 'unknown' };
+      // When and by whom: this scan's for a pack counted now, the day's FIRST
+      // scan's for a repeat -- so a second person learns who got there first.
+      const first = firstScan.get(key) || {};
+      const who = { scanned_at: first.scanned_at ?? null, scanned_by: first.scanned_by ?? null };
       if (!inserted.has(key)) {
-        return { key: String(key), status: 'already_counted', pack, counted_on: nameOf(todayFloor.get(key)) };
+        return { key: String(key), status: 'already_counted', pack, counted_on: nameOf(todayFloor.get(key)), ...who };
       }
       const was = earlierFloor.get(key);
       return {
@@ -380,6 +390,7 @@ async function scan(req, res, next) {
         status: 'counted',
         pack,
         moved_from: was != null && was !== floorId ? nameOf(was) : null,
+        ...who,
       };
     });
     res.json({ results, scanned: num(total.rows[0].n), floor: { id: floorId, name: floor.name }, count });

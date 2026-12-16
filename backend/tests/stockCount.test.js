@@ -233,6 +233,11 @@ describe('Stock counts — day 1 (the baseline)', () => {
     expect(JSON.stringify(res.body)).not.toMatch(/floor_mismatch/);
     expect(res.body.results[0].pack).toMatchObject({ pack_size: 100, item_name: fx.boxName, label_no: 1, label_count: 3 });
     expect(res.body.scanned).toBe(3);
+    // Each counted pack says when, and by whom: this scan, by this operator.
+    for (const i of [0, 1, 3]) {
+      expect(res.body.results[i]).toMatchObject({ scanned_by: OP, scanned_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/) });
+    }
+    expect(res.body.results[2]).not.toHaveProperty('scanned_by');
 
     // Re-sent (a retry after the Wi-Fi dropped): nothing counts twice, and it
     // lands on the same day's count.
@@ -251,9 +256,17 @@ describe('Stock counts — day 1 (the baseline)', () => {
   });
 
   test('one scan per pack per day: a later scan on another floor is rejected, the first stands', async () => {
-    const away = await scan(fx.floor2, [fx.carton[0]]);
+    const first = await db.execute({
+      sql: 'SELECT scanned_at FROM stock_count_scans WHERE count_id = ? AND label_key = ?',
+      args: [counts.c1, Number(fx.carton[0])],
+    });
+    // Someone else scans it again: told who got there first, and when.
+    const away = await scan(fx.floor2, [fx.carton[0]], 'Ganesh');
     expect(away.body.results).toEqual([
-      expect.objectContaining({ key: fx.carton[0], status: 'already_counted', counted_on: fx.floor1Name }),
+      expect.objectContaining({
+        key: fx.carton[0], status: 'already_counted', counted_on: fx.floor1Name,
+        scanned_by: OP, scanned_at: first.rows[0].scanned_at,
+      }),
     ]);
     expect(away.body.scanned).toBe(3);
     const row = await db.execute({

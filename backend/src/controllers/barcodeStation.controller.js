@@ -54,10 +54,13 @@ const FAIL_SQL = `
    WHERE id = 1
    RETURNING failed_attempts, locked_until`;
 
-// Every print writes one of these audit rows. print_count and printed_at are
-// derived from them at read time, never stored (idx_audit_entity serves the
-// lookup). A batch prints ONCE (2026-12-16), so print_count is 0 or 1 -- older
-// batches, printed before the rule, may show more.
+// Every print writes one of these audit rows. print_count, printed_at and
+// printed_by are derived from them at read time, never stored (idx_audit_entity
+// serves the lookup). A batch prints ONCE (2026-12-16), so print_count is 0 or
+// 1 -- older batches, printed before the rule, may show more, and the FIRST
+// print is the one named. printed_by is the description's prefix: makePrint
+// writes "<operator or Admin name> printed ...", and older rows ("<name>
+// printed labels a-b ...") read the same -- so keep that prefix as it is.
 const PRINT_ACTION = 'LABEL_BATCH_PRINT';
 const PRINT_ROWS = `FROM audit_logs a
            WHERE a.entity_type = 'label_batch' AND a.entity_id = b.id
@@ -70,7 +73,9 @@ const BATCH_SELECT = `
          prm.category, prm.item_name, NULLIF(prm.variant, '') AS variant, prm.unit_metric,
          (SELECT COUNT(*) FROM label_keys k WHERE k.batch_id = b.id) AS key_count,
          (SELECT COUNT(*) ${PRINT_ROWS}) AS print_count,
-         (SELECT MIN(a.timestamp) ${PRINT_ROWS}) AS printed_at,
+         (SELECT a.timestamp ${PRINT_ROWS} ORDER BY a.id LIMIT 1) AS printed_at,
+         (SELECT NULLIF(substr(a.description, 1, instr(a.description, ' printed ') - 1), '')
+             ${PRINT_ROWS} ORDER BY a.id LIMIT 1) AS printed_by,
          -- Keys scanned at least once on any stock count (102). For reference on
          -- the batch list only: a key counts in stock only from its first scan.
          (SELECT COUNT(*) FROM label_keys k

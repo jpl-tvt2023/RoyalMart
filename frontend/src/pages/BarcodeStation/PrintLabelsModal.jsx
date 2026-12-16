@@ -7,7 +7,7 @@ import { printLabelBatch } from '../../api/station.api';
 import {
   ALREADY_PRINTED, articleLabel, isPrinted, packSizeLabel, keyCountLabel, printCountLabel,
 } from '../../utils/barcodeStation';
-import { loadKeyEncoder, pageOf, toPrintJob } from './stationHelpers';
+import { loadKeyEncoder, pageOf, printedText, toPrintJob } from './stationHelpers';
 
 // Print an entry's labels from the station -- the whole batch, ONCE (client,
 // 2026-12-16) -- without a sticker or a key ever appearing on screen. The keys
@@ -17,7 +17,7 @@ import { loadKeyEncoder, pageOf, toPrintJob } from './stationHelpers';
 export default function PrintLabelsModal({ batch, operator, printMode, label, onClose, onJob, onStale }) {
   const n = batch.label_count;
   const page = pageOf(label);
-  const [error, setError] = useState(isPrinted(batch) ? ALREADY_PRINTED : '');
+  const [error, setError] = useState(isPrinted(batch) ? printedText(batch) : '');
   const [done, setDone] = useState(isPrinted(batch));
   const [busy, setBusy] = useState(false);
 

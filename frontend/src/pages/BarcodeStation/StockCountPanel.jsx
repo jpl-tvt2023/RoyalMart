@@ -70,17 +70,23 @@ function cardFor(result) {
   }
   const p = result.pack;
   const line = `${p.vendor_name} · ${articleLabel(p)} · pack of ${packSizeLabel(p)} · label ${p.label_no} of ${p.label_count}`;
+  // When and by whom -- this scan for a pack counted now, the day's FIRST scan
+  // for a repeat, so a second person sees who got there first.
+  const meta = result.scanned_at
+    ? `Scanned at ${formatDateTime(result.scanned_at)}${result.scanned_by ? ` by ${result.scanned_by}` : ''}`
+    : null;
   if (result.status === 'already_counted') {
     return {
       kind: 'info',
       title: `Already scanned today${result.counted_on ? ` on ${result.counted_on}` : ''} — not counted again`,
+      meta,
       detail: line,
     };
   }
   if (result.moved_from) {
-    return { kind: 'ok', title: `Counted — moved here from ${result.moved_from}`, detail: line };
+    return { kind: 'ok', title: `Counted — moved here from ${result.moved_from}`, meta, detail: line };
   }
-  return { kind: 'ok', title: 'Counted', detail: line };
+  return { kind: 'ok', title: 'Counted', meta, detail: line };
 }
 
 export default function StockCountPanel({ operator, floors }) {
@@ -322,6 +328,7 @@ export default function StockCountPanel({ operator, floors }) {
             <CardIcon size={28} className={`shrink-0 ${card.kind === 'wait' ? 'animate-spin' : ''}`} />
             <div className="min-w-0">
               <p className="text-lg font-semibold leading-tight">{card.title}</p>
+              {card.meta && <p className="text-sm font-medium mt-1">{card.meta}</p>}
               <p className="text-sm mt-1 break-words">{card.detail}</p>
             </div>
           </div>
@@ -433,7 +440,7 @@ export default function StockCountPanel({ operator, floors }) {
               return (
                 <li key={r.id} className="flex items-start gap-2">
                   <RowIcon size={16} className={`mt-0.5 shrink-0 ${r.kind === 'ok' ? 'text-green-600' : r.kind === 'error' ? 'text-red-600' : 'text-slate-500'}`} />
-                  <span className="min-w-0 break-words"><span className="font-medium">{r.title}</span> <span className="text-gray-500">· {r.detail}</span></span>
+                  <span className="min-w-0 break-words"><span className="font-medium">{r.title}</span>{r.meta && <span className="text-gray-700"> · {r.meta}</span>} <span className="text-gray-500">· {r.detail}</span></span>
                 </li>
               );
             })}
