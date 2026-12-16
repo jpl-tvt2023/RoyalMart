@@ -8,9 +8,9 @@ import { formatDate } from '../../utils/formatters';
 import { articleText, fmt, toastMessage } from './stockHelpers';
 
 // Current stock: one row per article and floor -- WHERE the stock is. A pack
-// sits on the floor of its latest day's scan. An entry has no floor (106), so
-// a pack never scanned has no location: its row is "Not scanned yet", and the
-// floor filter leaves it out. Packs move between floors as a matter of course
+// sits on the floor of its latest day's scan. A sticker never scanned is in no
+// figure here (client, 2026-12-16): it counts only from its first scan, which
+// also gives it its floor. Packs move between floors as a matter of course
 // (no "wrong floor" since 2026-11-27).
 // Packs scanned today are In Stock already -- an evening delivery shows the
 // moment it is scanned -- while Out moves only when a day finishes at midnight.
@@ -21,10 +21,7 @@ import { articleText, fmt, toastMessage } from './stockHelpers';
 // floor filter applied), sheet "Stickers" the packs behind it, one row per
 // sticker WITH its key (/api/stock/keys, Admin-only -- staff never see keys).
 
-const COLS = 6;
-
-// A pack never scanned has no floor yet (106).
-const NOT_SCANNED = 'Not scanned yet';
+const COLS = 5;
 
 // Local multi-sheet variant of the house XLSX helper (frontend/CLAUDE.md: the
 // helper is duplicated per page by design). Each sheet is { name, columns,
@@ -48,24 +45,22 @@ function downloadSheets(filename, sheets) {
 // Numbers stay numbers, so the sheet can be summed and filtered.
 const STOCK_COLUMNS = [
   { header: 'Article', get: articleText, wch: 40 },
-  { header: 'Floor', get: (r) => r.floor_name || NOT_SCANNED },
+  { header: 'Floor', key: 'floor_name' },
   { header: 'In stock (packs)', key: 'in_stock_packs', wch: 16 },
   { header: 'In stock (pcs)', key: 'in_stock_pcs', wch: 16 },
   { header: 'Unit', key: 'unit_metric', wch: 8 },
   { header: 'Went Out on last count (packs)', key: 'out_last_packs', wch: 28 },
   { header: 'Went Out on last count (pcs)', key: 'out_last_pcs', wch: 28 },
-  { header: 'Not yet counted (packs)', key: 'not_counted_packs', wch: 22 },
-  { header: 'Not yet counted (pcs)', key: 'not_counted_pcs', wch: 22 },
 ];
 
-const STATUS_TEXT = { in_stock: 'In stock', not_counted: 'Not yet counted', out: 'Went Out on last count' };
+const STATUS_TEXT = { in_stock: 'In stock', out: 'Went Out on last count' };
 
 // Days are YYYY-MM-DD (IST), so they sort and filter as text in Excel.
 const STICKER_COLUMNS = [
   { header: 'Key', key: 'label_key', wch: 12 },
   { header: 'Status', get: (s) => STATUS_TEXT[s.status] || s.status, wch: 22 },
   { header: 'Article', get: articleText, wch: 40 },
-  { header: 'Floor', get: (s) => s.seen_floor_name || NOT_SCANNED },
+  { header: 'Floor', key: 'seen_floor_name' },
   { header: 'Vendor', key: 'vendor_name', wch: 24 },
   { header: 'Entry #', key: 'batch_id', wch: 9 },
   { header: 'Label', get: (s) => `${s.label_no} of ${s.label_count}`, wch: 10 },
@@ -94,7 +89,7 @@ export default function CurrentStockTab({ isAdmin }) {
 
   const onFloor = (r) => !floorFilter || r.floor_id === Number(floorFilter);
   const rows = (data?.rows || []).filter(onFloor);
-  // The filter offers the floors packs were scanned on -- not the no-floor row.
+  // The filter offers the floors packs were scanned on.
   const floors = [...new Map((data?.rows || []).filter((r) => r.floor_id != null).map((r) => [r.floor_id, r.floor_name])).entries()]
     .sort((a, b) => a[1].localeCompare(b[1]));
   const t = data?.totals;
@@ -126,10 +121,9 @@ export default function CurrentStockTab({ isAdmin }) {
   return (
     <div className="space-y-4">
       {data && (
-        <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 gap-3">
           <Tile label="In stock" value={`${fmt(t.in_stock_packs)} packs`} sub={`${fmt(t.in_stock_pcs)} pcs`} />
           <Tile label="Went Out on the last count" value={`${fmt(t.out_last_packs)} packs`} sub={`${fmt(t.out_last_pcs)} pcs`} />
-          <Tile label="Not yet counted" value={`${fmt(t.not_counted_packs)} packs`} sub="stickered, never scanned" />
         </div>
       )}
 
@@ -176,7 +170,6 @@ export default function CurrentStockTab({ isAdmin }) {
                 <th className="px-4 py-3 text-right">In stock (packs)</th>
                 <th className="px-4 py-3 text-right">In stock (pcs)</th>
                 <th className="px-4 py-3 text-right">Out on last count</th>
-                <th className="px-4 py-3 text-right">Not yet counted</th>
               </tr>
             </thead>
             <tbody>
@@ -188,11 +181,10 @@ export default function CurrentStockTab({ isAdmin }) {
               {!loading && rows.map((r) => (
                 <tr key={`${r.article_id}:${r.floor_id}`} className="border-b border-gray-100 hover:bg-gray-50">
                   <td className="px-4 py-3 text-[#003049] font-medium">{articleText(r)}</td>
-                  <td className="px-4 py-3 whitespace-nowrap">{r.floor_name ?? <span className="text-gray-400">{NOT_SCANNED}</span>}</td>
+                  <td className="px-4 py-3 whitespace-nowrap">{r.floor_name || '—'}</td>
                   <td className="px-4 py-3 text-right tabular-nums font-semibold">{fmt(r.in_stock_packs)}</td>
                   <td className="px-4 py-3 text-right tabular-nums">{fmt(r.in_stock_pcs)}{r.unit_metric ? ` ${r.unit_metric}` : ''}</td>
                   <td className="px-4 py-3 text-right tabular-nums">{r.out_last_packs ? `${fmt(r.out_last_packs)} (${fmt(r.out_last_pcs)})` : '—'}</td>
-                  <td className="px-4 py-3 text-right tabular-nums text-gray-500">{r.not_counted_packs ? fmt(r.not_counted_packs) : '—'}</td>
                 </tr>
               ))}
             </tbody>

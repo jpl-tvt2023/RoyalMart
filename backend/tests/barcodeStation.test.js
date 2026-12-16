@@ -6,6 +6,7 @@ const app = require('../app');
 const { db } = require('./helpers/db');
 const { STATION_SECRET, signStationToken } = require('../src/middleware/stationAuth');
 const { barcodeStationUser } = require('../src/services/systemUser.service');
+const { ALREADY_PRINTED } = require('../src/services/barcodeStation.service');
 
 // The public Barcode Station (migration 098): the PIN-issued device token, the
 // draft -> Generate lifecycle, the random keys and how each one ties back to
@@ -645,7 +646,7 @@ describe('Barcode Station — keys, lookup and list', () => {
     expect(res.body.label).toEqual({ width_mm: 152, height_mm: 51, per_page: 1, gap_mm: 0, margin_mm: 0 });
   });
 
-  test('a slice of labels, for a reprint', async () => {
+  test('a slice of labels, for viewing', async () => {
     const res = await asAdmin(request(app).get(`/api/label-batches/${batch.id}/keys`)).query({ from: 37, to: 40 });
     expect(res.status).toBe(200);
     expect(res.body.keys.map(k => k.label_no)).toEqual([37, 38, 39, 40]);
@@ -690,7 +691,7 @@ describe('Barcode Station — keys, lookup and list', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ total: 2, page: 1, page_size: 25 });
     expect(res.body.rows.map(r => r.id)).toEqual([draft.id, batch.id]);
-    expect(res.body.rows[1]).toMatchObject({ key_count: 60, print_count: 0, is_generated: true });
+    expect(res.body.rows[1]).toMatchObject({ key_count: 60, print_count: 0, printed_at: null, scanned_count: 0, is_generated: true });
     for (const row of res.body.rows) expect(row).not.toHaveProperty('key_preview');
     // Not one of the batch's keys appears anywhere in the response.
     const body = JSON.stringify(res.body);
@@ -720,6 +721,7 @@ describe('Barcode Station — keys, lookup and list', () => {
 });
 
 describe('Barcode Station — printing', () => {
+  // A batch prints ONCE, whole, for everyone (client, 2026-12-16).
   let batch;
   beforeAll(async () => {
     await cleanStation();
@@ -727,59 +729,88 @@ describe('Barcode Station — printing', () => {
     await generate(batch.id);
   });
 
-  test('the station prints any generated batch, every print is logged with the operator', async () => {
+  test('the station prints the whole batch once, logged with the operator', async () => {
     const res = await stationPrint(batch.id, { operator: 'Ramesh' });
     expect(res.status).toBe(200);
     expect(res.body.keys).toHaveLength(12);
     expect(res.body.keys.map(k => k.label_no)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
     expect(res.body.keys.map(k => k.label_key)).toEqual((await keysOf(batch.id)).map(k => k.label_key));
     expect(res.body.label).toEqual({ width_mm: 152, height_mm: 51, per_page: 1, gap_mm: 0, margin_mm: 0 });
-    expect(res.body.batch).toMatchObject({ id: batch.id, print_count: 1 });
-
-    // A reprint of a range -- allowed any number of times, each one logged.
-    const again = await stationPrint(batch.id, { operator: 'Suresh', from: 4, to: 6 });
-    expect(again.status).toBe(200);
-    expect(again.body.keys.map(k => k.label_no)).toEqual([4, 5, 6]);
+    expect(res.body.batch).toMatchObject({ id: batch.id, print_count: 1, scanned_count: 0 });
+    expect(res.body.batch.printed_at).toEqual(expect.any(String));
 
     const stationUser = await barcodeStationUser();
     const logged = await printsOf(batch.id);
-    expect(logged).toHaveLength(2);
-    expect(logged.every(r => Number(r.user_id) === stationUser.id)).toBe(true);
+    expect(logged).toHaveLength(1);
+    expect(Number(logged[0].user_id)).toBe(stationUser.id);
     expect(logged[0].description).toMatch(/^Ramesh printed all 12 labels of label batch #\d+ /);
-    expect(logged[1].description).toMatch(/^Suresh printed labels 4–6 of 12 of label batch #\d+ /);
 
     const list = await asStation(request(app).get('/api/station/batches')).query({ id: batch.id });
-    expect(list.body.rows[0].print_count).toBe(2);
+    expect(list.body.rows[0]).toMatchObject({ print_count: 1, printed_at: res.body.batch.printed_at });
   });
 
-  test('a print needs an operator, a generated batch and a valid range', async () => {
-    const noOperator = await stationPrint(batch.id, {});
+  test('a second print is refused with a 409 and not logged -- station or Admin', async () => {
+    const again = await stationPrint(batch.id, { operator: 'Suresh' });
+    expect(again.status).toBe(409);
+    expect(again.body.message).toBe(ALREADY_PRINTED);
+    expect(again.body).not.toHaveProperty('keys');
+
+    const admin = await asAdmin(request(app).post(`/api/label-batches/${batch.id}/print`)).send({});
+    expect(admin.status).toBe(409);
+    expect(admin.body.message).toBe(ALREADY_PRINTED);
+
+    expect(await printsOf(batch.id)).toHaveLength(1);
+  });
+
+  test('a print needs an operator and a generated batch', async () => {
+    const fresh = (await createDraft({ label_count: 2 })).body;
+    const noOperator = await stationPrint(fresh.id, {});
     expect(noOperator.status).toBe(400);
     expect(noOperator.body.message).toBe('Operator name is required');
 
-    const draft = (await createDraft()).body;
-    const notYet = await stationPrint(draft.id, { operator: OPERATOR });
+    const notYet = await stationPrint(fresh.id, { operator: OPERATOR });
     expect(notYet.status).toBe(409);
     expect(notYet.body.message).toBe('Generate the keys for this batch first');
 
-    const badRange = await stationPrint(batch.id, { operator: OPERATOR, from: 5, to: 13 });
-    expect(badRange.status).toBe(400);
-    expect(badRange.body.message).toBe('Labels must be a range within 1 to 12');
-
     expect((await stationPrint(999999, { operator: OPERATOR })).status).toBe(404);
     // None of the refused attempts was logged as a print.
-    expect(await printsOf(draft.id)).toHaveLength(0);
+    expect(await printsOf(fresh.id)).toHaveLength(0);
   });
 
-  test("an Admin's print is logged under the Admin", async () => {
-    const before = (await printsOf(batch.id)).length;
-    const res = await asAdmin(request(app).post(`/api/label-batches/${batch.id}/print`)).send({ from: 1, to: 2 });
+  test('there is no range: a from/to in the body is ignored, every label prints', async () => {
+    const b = (await createDraft({ label_count: 6 })).body;
+    await generate(b.id);
+    const res = await stationPrint(b.id, { operator: OPERATOR, from: 2, to: 3 });
+    expect(res.status).toBe(200);
+    expect(res.body.keys.map(k => k.label_no)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect((await printsOf(b.id))[0].description).toMatch(/printed all 6 labels/);
+  });
+
+  test("an Admin's print is logged under the Admin, and locks the station out", async () => {
+    const b = (await createDraft({ label_count: 2 })).body;
+    await generate(b.id);
+    const res = await asAdmin(request(app).post(`/api/label-batches/${b.id}/print`)).send({});
     expect(res.status).toBe(200);
     expect(res.body.keys).toHaveLength(2);
-    const logged = await printsOf(batch.id);
-    expect(logged).toHaveLength(before + 1);
-    expect(Number(logged[logged.length - 1].user_id)).toBe(fx.adminId);
-    expect(logged[logged.length - 1].description).toMatch(new RegExp(`^${fx.adminName} printed labels 1–2 of 12 `));
+    const logged = await printsOf(b.id);
+    expect(logged).toHaveLength(1);
+    expect(Number(logged[0].user_id)).toBe(fx.adminId);
+    expect(logged[0].description).toMatch(new RegExp(`^${fx.adminName} printed all 2 labels `));
+
+    const station = await stationPrint(b.id, { operator: OPERATOR });
+    expect(station.status).toBe(409);
+    expect(station.body.message).toBe(ALREADY_PRINTED);
+  });
+
+  test('two devices pressing Print together: one print, one 409', async () => {
+    const b = (await createDraft({ label_count: 3 })).body;
+    await generate(b.id);
+    const results = await Promise.all([
+      stationPrint(b.id, { operator: 'Ramesh' }),
+      stationPrint(b.id, { operator: 'Suresh' }),
+    ]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    expect(await printsOf(b.id)).toHaveLength(1);
   });
 });
 
@@ -883,9 +914,11 @@ describe('Barcode Station — guards elsewhere', () => {
 describe('Floors master', () => {
   test('Admin adds, renames and deactivates a floor, names are unique ignoring case', async () => {
     const name = `BS Mezzanine ${uid()}`;
-    const created = await asAdmin(request(app).post('/api/configurations/floors')).send({ name });
+    // Every floor is in a warehouse (109): Panchal is seeded by 096.
+    const warehouse_id = Number((await db.execute("SELECT id FROM warehouses WHERE code = 'PCL'")).rows[0].id);
+    const created = await asAdmin(request(app).post('/api/configurations/floors')).send({ name, warehouse_id });
     expect(created.status).toBe(201);
-    const dup = await asAdmin(request(app).post('/api/configurations/floors')).send({ name: name.toUpperCase() });
+    const dup = await asAdmin(request(app).post('/api/configurations/floors')).send({ name: name.toUpperCase(), warehouse_id });
     expect(dup.status).toBe(409);
     expect(dup.body.message).toBe('A floor with that name already exists');
 

@@ -5,6 +5,7 @@ import CurrentStockTab from './CurrentStockTab';
 import CountsTab from './CountsTab';
 import MissedScansTab from './MissedScansTab';
 import CrossCheckTab from './CrossCheckTab';
+import StockValueTab from './StockValueTab';
 
 // Stock from the daily counts on the Barcode Station (migrations 102, 103).
 //
@@ -17,11 +18,14 @@ import CrossCheckTab from './CrossCheckTab';
 // Everyone logged in sees the stock and each count's results. Missed scans
 // (the scanner's mistakes) and the cross-check against dispatches are
 // Admin/Owner only -- hidden here, and refused by the server for anyone else.
+// So is Stock value (109): rupees per warehouse and article, at the rates set
+// on the Stock Rates page.
 
 const TABS = [
   { key: 'current', label: 'Current stock', subtitle: 'What the counts found, by article and floor — today’s scans included', admin: false },
   { key: 'counts', label: 'Counts', subtitle: 'One count per day: what was found, what is new, what went Out', admin: false },
   { key: 'missed', label: 'Missed scans', subtitle: 'Packs a day missed that turned up again later — Admin/Owner only', admin: true },
+  { key: 'value', label: 'Stock value', subtitle: 'What the stock is worth in rupees, per warehouse and article, at today’s rates — Admin/Owner only', admin: true },
   { key: 'cross', label: 'Cross-check', subtitle: 'Pieces Out against what dispatched POs should have used — Admin/Owner only', admin: true },
 ];
 
@@ -58,6 +62,7 @@ export default function StockPage() {
       {current.key === 'counts' && <CountsTab key="counts" />}
       {current.key === 'missed' && isAdmin && <MissedScansTab key="missed" />}
       {current.key === 'cross' && isAdmin && <CrossCheckTab key="cross" />}
+      {current.key === 'value' && isAdmin && <StockValueTab key="value" />}
     </AppShell>
   );
 }

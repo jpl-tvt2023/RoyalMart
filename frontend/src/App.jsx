@@ -29,6 +29,7 @@ import PackagingList from './pages/packaging/PackagingList';
 import BarcodeStationPage from './pages/BarcodeStation/BarcodeStationPage';
 import LabelPrintPage from './pages/BarcodeStation/LabelPrintPage';
 import StockPage from './pages/Stock/StockPage';
+import StockRatesPage from './pages/StockRates/StockRatesPage';
 import { ALL_ROLES, ADMIN_ONLY } from './utils/roles';
 
 export default function App() {
@@ -141,6 +142,10 @@ export default function App() {
               the page hides the Admin/Owner tabs and the server enforces them. */}
           <Route path="/stock" element={
             <ProtectedRoute roles={ALL_ROLES}><StockPage /></ProtectedRoute>
+          } />
+          {/* The stock rate card (109): rupees per article, Admin/Owner only. */}
+          <Route path="/stock/rates" element={
+            <ProtectedRoute roles={ADMIN_ONLY}><StockRatesPage /></ProtectedRoute>
           } />
 
           {/* Legacy routes redirect to current ones */}

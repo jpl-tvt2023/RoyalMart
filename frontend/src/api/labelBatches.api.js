@@ -19,9 +19,9 @@ export async function getLabelBatchKeysAdmin(id, params) {
   return data;
 }
 
-// Logs an Admin's print (from/to optional) and returns the same shape as the
-// keys call.
-export async function printLabelBatchAdmin(id, range = {}) {
-  const { data } = await api.post(`/label-batches/${id}/print`, range);
+// Logs an Admin's print -- the whole batch, once, like the station's -- and
+// returns the same shape as the keys call.
+export async function printLabelBatchAdmin(id) {
+  const { data } = await api.post(`/label-batches/${id}/print`, {});
   return data;
 }

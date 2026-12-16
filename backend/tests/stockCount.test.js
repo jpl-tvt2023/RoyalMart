@@ -182,17 +182,17 @@ describe('Stock counts — day 1 (the baseline)', () => {
     expect((await request(app).post('/api/station/counts/today/scans').send({})).status).toBe(401);
   });
 
-  test("before the day's first scan there is no count, but progress shows what to find", async () => {
+  test("before the day's first scan there is no count, and nothing is expected yet", async () => {
     const res = await today();
     expect(res.status).toBe(200);
     expect(res.body.today).toBe(fx.today);
     expect(res.body.count).toBeNull();
     expect(res.body.last_finished).toBeNull();
-    expect(res.body.progress).toMatchObject({ scanned: 0, by_operator: [], expected: 5, found: 0, to_go: 5 });
-    // Nothing scanned yet, so nothing has a floor.
-    expect(res.body.progress.by_floor).toEqual([
-      { floor_id: null, floor_name: null, expected: 5, found: 0, scanned_here: 0, to_go: 5 },
-    ]);
+    // Five stickers exist, but none has been scanned: a sticker counts only
+    // from its first scan, so nothing is expected.
+    expect(res.body.progress).toMatchObject({ scanned: 0, by_operator: [], expected: 0, found: 0, to_go: 0 });
+    expect(res.body.progress.by_floor).toEqual([]);
+    expect(res.body.progress.by_article).toEqual([]);
   });
 
   test('scan validation, in field order, with the mirrored messages', async () => {
@@ -267,22 +267,20 @@ describe('Stock counts — day 1 (the baseline)', () => {
     expect((await stock('/counts')).body.rows.find((c) => c.id === counts.c1)).toMatchObject({ found: 3, new_packs: 3 });
   });
 
-  test('progress: everything not Out is expected, by floor and article', async () => {
+  test('progress on Day 1: first-ever scans are counted, not expected', async () => {
     const res = await today();
     expect(res.body.count.id).toBe(counts.c1);
     const p = res.body.progress;
-    expect(p).toMatchObject({ scanned: 3, expected: 5, found: 3, to_go: 2 });
+    // Expected = in stock on the last finished day, and there is none yet.
+    // Box 2 and carton 1, never scanned, are in no figure and have no row.
+    expect(p).toMatchObject({ scanned: 3, expected: 0, found: 0, to_go: 0 });
     // Everyone's scans add up to the day's total.
     expect(p.by_operator).toEqual([{ operator: OP, scanned: 3 }]);
-    const f1 = p.by_floor.find((f) => f.floor_id === fx.floor1);
-    const none = p.by_floor.find((f) => f.floor_id === null);
-    // A pack found today counts on the floor it was found on. Box 2 and carton
-    // 1 have never been scanned, so they have no floor yet.
-    expect(f1).toMatchObject({ expected: 3, found: 3, scanned_here: 3, to_go: 0 });
-    expect(none).toMatchObject({ floor_name: null, expected: 2, found: 0, scanned_here: 0, to_go: 2 });
-    expect(p.by_floor.find((f) => f.floor_id === fx.floor2)).toBeUndefined();
-    expect(p.by_floor[p.by_floor.length - 1].floor_id).toBeNull(); // listed last
-    expect(p.by_article.find((a) => a.article_id === fx.boxId)).toMatchObject({ expected: 3, found: 2 });
+    expect(p.by_floor).toEqual([
+      { floor_id: fx.floor1, floor_name: fx.floor1Name, expected: 0, found: 0, scanned_here: 3, to_go: 0 },
+    ]);
+    expect(p.by_floor.find((f) => f.floor_id === null)).toBeUndefined();
+    expect(p.by_article).toEqual([]);
   });
 
   test('no station response ever mentions Out or missed scans', async () => {
@@ -294,9 +292,11 @@ describe('Stock counts — day 1 (the baseline)', () => {
     const sum = await stock('/summary');
     expect(sum.body.latest_count).toBeNull();
     expect(sum.body.today).toMatchObject({ id: counts.c1, count_date: fx.today, scanned: 3 });
-    expect(summaryRow(sum.body, fx.boxId, fx.floor1)).toMatchObject({ in_stock_packs: 2, not_counted_packs: 0 });
-    // Box 2, never scanned, has no floor.
-    expect(summaryRow(sum.body, fx.boxId, null)).toMatchObject({ floor_name: null, in_stock_packs: 0, not_counted_packs: 1 });
+    expect(summaryRow(sum.body, fx.boxId, fx.floor1)).toMatchObject({ in_stock_packs: 2 });
+    expect(summaryRow(sum.body, fx.boxId, fx.floor1)).not.toHaveProperty('not_counted_packs');
+    // Box 2, never scanned, is in no figure: no row, no total.
+    expect(summaryRow(sum.body, fx.boxId, null)).toBeUndefined();
+    expect(sum.body.totals).not.toHaveProperty('not_counted_packs');
 
     const list = await stock('/counts');
     expect(list.body.today).toBe(fx.today);
@@ -309,19 +309,20 @@ describe('Stock counts — day 1 (the baseline)', () => {
     expect((await stock(`/counts/${counts.c1}/packs?list=found`)).body.total).toBe(3);
   });
 
-  test('after midnight Day 1 is the baseline: in stock where seen, never-counted stays Not yet counted', async () => {
+  test('after midnight Day 1 is the baseline: in stock where seen, never-scanned in no figure', async () => {
     await nextDay();
     const res = await stock('/summary');
     expect(res.status).toBe(200);
     // Boxes 0 and 1 seen on floor 1. Box 2 never counted: no floor.
     expect(summaryRow(res.body, fx.boxId, fx.floor1)).toMatchObject({
-      in_stock_packs: 2, in_stock_pcs: 200, not_counted_packs: 0, out_last_packs: 0,
+      in_stock_packs: 2, in_stock_pcs: 200, out_last_packs: 0,
     });
-    expect(summaryRow(res.body, fx.boxId, null)).toMatchObject({ not_counted_packs: 1 });
+    expect(summaryRow(res.body, fx.boxId, null)).toBeUndefined();
     expect(res.body.totals).not.toHaveProperty('flagged_packs');
-    // Carton 0 on floor 1, carton 1 never counted: no floor.
+    // Carton 0 on floor 1. Carton 1, never scanned, has no row.
     expect(summaryRow(res.body, fx.cartonId, fx.floor1)).toMatchObject({ in_stock_packs: 1 });
-    expect(summaryRow(res.body, fx.cartonId, null)).toMatchObject({ in_stock_packs: 0, not_counted_packs: 1 });
+    expect(summaryRow(res.body, fx.cartonId, null)).toBeUndefined();
+    expect(res.body.totals).toEqual({ in_stock_packs: 3, in_stock_pcs: 210, out_last_packs: 0, out_last_pcs: 0 });
     expect(res.body.latest_count.id).toBe(counts.c1);
     expect(res.body.today).toBeNull();
 
@@ -343,17 +344,17 @@ describe('Stock counts — day 2: a pack goes Out', () => {
       ['counted', fx.floor1Name], ['counted', null],
     ]);
     await nextDay();
-    // found 3, new 1 (carton 1), Out 1 (box 1). Box 2 is still not counted:
-    // never Out.
+    // found 3, new 1 (carton 1), Out 1 (box 1). Box 2 is still not scanned:
+    // never Out, in no figure.
     expect((await stock(`/counts/${counts.c2}`)).body.count).toMatchObject({ found: 3, new_packs: 1, out_packs: 1 });
   });
 
-  test('summary: box 1 Out on the last count, box 2 still Not yet counted', async () => {
+  test('summary: box 1 Out on the last count, box 2 still in no figure', async () => {
     const res = await stock('/summary');
     expect(summaryRow(res.body, fx.boxId, fx.floor1)).toMatchObject({
-      in_stock_packs: 1, out_last_packs: 1, out_last_pcs: 100, not_counted_packs: 0,
+      in_stock_packs: 1, out_last_packs: 1, out_last_pcs: 100,
     });
-    expect(summaryRow(res.body, fx.boxId, null)).toMatchObject({ not_counted_packs: 1 });
+    expect(summaryRow(res.body, fx.boxId, null)).toBeUndefined();
     expect(summaryRow(res.body, fx.cartonId, fx.floor2)).toMatchObject({ in_stock_packs: 2 });
     expect(summaryRow(res.body, fx.cartonId, fx.floor1)).toBeUndefined();
   });
@@ -387,20 +388,22 @@ describe('Stock counts — day 3: an evening delivery, and the Out pack comes ba
 
   test('evening: new stock is stickered and scanned -- In Stock before the day ends', async () => {
     fx.evening = await batchWithKeys({ articleId: fx.boxId, packSize: 100, labels: 1 });
-    // Expected now: box 0, box 2, both cartons, and the new pack. Box 1 was
-    // Out, so it is not expected -- and scanning it must not move the figure,
-    // or the station would learn it had been Out.
-    expect((await today()).body.progress).toMatchObject({ expected: 5, found: 1 });
+    // Expected now: box 0 and both cartons, in stock on day 2. Box 1 was Out,
+    // so it is not expected -- and scanning it must not move the figure, or the
+    // station would learn it had been Out. Box 2 and the new pack have never
+    // been scanned, so they are not expected either.
+    expect((await today()).body.progress).toMatchObject({ expected: 3, found: 1 });
 
     const res = await scan(fx.floor1, [fx.evening[0], fx.box[0], fx.box[1]]);
     expect(res.body.count.id).toBe(counts.c3);
     await scan(fx.floor2, [fx.carton[1]]);
-    expect((await today()).body.progress).toMatchObject({ scanned: 5, expected: 5, found: 4, to_go: 1 });
+    // The new pack and box 1 are scanned, not found: neither was expected.
+    expect((await today()).body.progress).toMatchObject({ scanned: 5, expected: 3, found: 3, to_go: 0 });
 
     const sum = await stock('/summary');
     // Box 0, box 1 (back) and the evening pack, all before midnight.
-    expect(summaryRow(sum.body, fx.boxId, fx.floor1)).toMatchObject({ in_stock_packs: 3, in_stock_pcs: 300, not_counted_packs: 0 });
-    expect(summaryRow(sum.body, fx.boxId, null)).toMatchObject({ not_counted_packs: 1 });
+    expect(summaryRow(sum.body, fx.boxId, fx.floor1)).toMatchObject({ in_stock_packs: 3, in_stock_pcs: 300 });
+    expect(summaryRow(sum.body, fx.boxId, null)).toBeUndefined();
   });
 
   test("after midnight: day 3's totals, and day 2's Out total corrects itself with no missed figure", async () => {
@@ -571,8 +574,9 @@ describe('Stock counts — the Admin sticker list behind Current stock (the XLSX
     expect(res.status).toBe(200);
     const byKey = Object.fromEntries(res.body.rows.map((s) => [String(s.label_key), s]));
     // Box 1 and carton 1 went Out on day 4, not on the last count: not listed.
-    expect(Object.keys(byKey).sort()).toEqual([fx.box[0], fx.box[2], fx.carton[0], fx.evening[0]].sort());
-    expect(res.body.total).toBe(4);
+    // Box 2 has never been scanned: in no figure, so not listed either.
+    expect(Object.keys(byKey).sort()).toEqual([fx.box[0], fx.carton[0], fx.evening[0]].sort());
+    expect(res.body.total).toBe(3);
 
     expect(byKey[fx.box[0]]).toMatchObject({
       status: 'in_stock', floor_id: fx.floor1, label_no: 1, label_count: 3,
@@ -584,9 +588,12 @@ describe('Stock counts — the Admin sticker list behind Current stock (the XLSX
     expect(byKey[fx.evening[0]]).toMatchObject({
       status: 'out', floor_id: fx.floor1, last_seen: days[counts.c5], out_on: days[counts.c6],
     });
-    expect(byKey[fx.box[2]]).toMatchObject({
-      status: 'not_counted', floor_id: null, seen_floor_id: null, first_seen: null, last_seen: null, out_on: null,
-    });
+
+    // The batch list says how many of its keys were ever scanned -- for
+    // reference only: box 0 and box 1, never box 2.
+    const { rows } = await db.execute({ sql: 'SELECT batch_id FROM label_keys WHERE label_key = ?', args: [Number(fx.box[0])] });
+    const batch = await asStation(request(app).get('/api/station/batches')).query({ id: Number(rows[0].batch_id) });
+    expect(batch.body.rows[0]).toMatchObject({ key_count: 3, scanned_count: 2 });
   });
 
   test('each Current stock figure is the count of its rows', async () => {
@@ -595,18 +602,17 @@ describe('Stock counts — the Admin sticker list behind Current stock (the XLSX
     expect(sum.body.rows.length).toBeGreaterThan(0);
     for (const r of sum.body.rows) {
       expect(mine(r, 'in_stock')).toHaveLength(r.in_stock_packs);
-      expect(mine(r, 'not_counted')).toHaveLength(r.not_counted_packs);
       expect(mine(r, 'out')).toHaveLength(r.out_last_packs);
     }
     const t = sum.body.totals;
-    expect(list.body.total).toBe(t.in_stock_packs + t.not_counted_packs + t.out_last_packs);
+    expect(list.body.total).toBe(t.in_stock_packs + t.out_last_packs);
+    expect(list.body.rows.some((s) => s.status === 'not_counted')).toBe(false);
   });
 
   test('the floor filter works as on the page, and only Admin/Owner may list keys', async () => {
     expect((await stock(`/keys?floor_id=${fx.floor2}`)).body.total).toBe(0);
-    // Box 2, never scanned, has no floor: only All floors lists it.
     expect((await stock(`/keys?floor_id=${fx.floor1}`)).body.total).toBe(3);
-    expect((await stock('/keys')).body.total).toBe(4);
+    expect((await stock('/keys')).body.total).toBe(3);
     const bad = await stock('/keys?floor_id=first');
     expect(bad.status).toBe(400);
     expect(bad.body.message).toBe('floor_id must be a number');

@@ -21,8 +21,10 @@
 //                today is In Stock at once -- evening deliveries too.
 //   out          last seen before the latest finished day. It went Out on the
 //                finished day after its last sighting -- at once, no waiting.
-//   not_counted  never scanned. NEVER Out: stock that has not reached the shelf
-//                yet must not be marked Out.
+//   not_counted  never scanned. NEVER Out, and in NO figure (client,
+//                2026-12-16): a sticker counts only from its first scan, so
+//                no report, total or station Expected includes it. Kept only
+//                as the honest answer to a one-key lookup.
 //
 // Per day C (finished, or today in progress):
 //   found        scanned on C

@@ -16,11 +16,11 @@ export const fieldsOf = (b) => ({
 });
 
 // ADMIN ONLY: the sticker sheet with an on-screen preview, in its own tab --
-// never an iframe, which the site's CSP forbids. from/to preview a slice of the
-// batch. Everyone else prints through PrintPortal, which never shows a sticker.
-export const openPrintSheet = (batchId, from, to) => {
-  const qs = from || to ? `?from=${from}&to=${to}` : '';
-  window.open(`/barcode-station/print/${batchId}${qs}`, '_blank', 'noopener');
+// never an iframe, which the site's CSP forbids. Always the whole batch: it
+// prints once (2026-12-16). Everyone else prints through PrintPortal, which
+// never shows a sticker.
+export const openPrintSheet = (batchId) => {
+  window.open(`/barcode-station/print/${batchId}`, '_blank', 'noopener');
 };
 
 // Code128 via jsbarcode: handed a plain object instead of an <svg> or

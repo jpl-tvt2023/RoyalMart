@@ -56,6 +56,8 @@ app.use('/api/station',      require('./src/routes/station.routes'));
 app.use('/api/label-batches', require('./src/routes/labelBatches.routes'));
 // Stock from the daily counts (102): results for everyone, the rest Admin/Owner.
 app.use('/api/stock',        require('./src/routes/stockReports.routes'));
+// The stock rate card (109): rupees per article unit, Admin/Owner only.
+app.use('/api/stock-rates',  require('./src/routes/stockRates.routes'));
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 

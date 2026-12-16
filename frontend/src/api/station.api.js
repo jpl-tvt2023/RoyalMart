@@ -102,9 +102,10 @@ export async function generateLabelBatch(id, operator) {
 
 // Logs the print and returns what to print -- { batch, keys, label } -- for
 // PrintPortal, which renders it off-screen. The station's only way to keys:
-// viewing them is Admin-only (labelBatches.api.js). range = { from?, to? }.
-export async function printLabelBatch(id, operator, range = {}) {
-  const { data } = await station.post(`/batches/${id}/print`, { operator, ...range });
+// viewing them is Admin-only (labelBatches.api.js). Always the whole batch, and
+// only once: a second print answers 409 (ALREADY_PRINTED).
+export async function printLabelBatch(id, operator) {
+  const { data } = await station.post(`/batches/${id}/print`, { operator });
   return data;
 }
 

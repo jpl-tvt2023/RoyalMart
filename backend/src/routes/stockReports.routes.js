@@ -8,7 +8,8 @@ const c = require('../controllers/stockCount.controller');
 //
 // Everyone logged in sees stock and each day's count, with packs named by
 // batch # and label no. Admin/Owner alone see missed scans (the scanner's
-// mistakes), the cross-check against dispatches and sticker keys. The page
+// mistakes), the cross-check against dispatches, sticker keys and the stock
+// value in rupees (109). The page
 // hides those tabs too, but this is the check that counts. There is nothing
 // to reopen since 103: a count is a day, finished at midnight IST.
 
@@ -26,5 +27,6 @@ router.get('/missed/:id',          admins,   c.missedPacks);
 router.get('/cross-check',         admins,   c.crossCheck);
 router.get('/keys',                admins,   c.stickerList);   // the Current stock download
 router.get('/keys/:key',           admins,   c.keyHistory);
+router.get('/value',               admins,   c.stockValue);    // rupees (109) -- Admin/Owner only
 
 module.exports = router;

@@ -43,8 +43,8 @@ export async function getCrossCheck(params) {
 }
 
 // ADMIN/OWNER: the packs behind the Current stock figures, one row per sticker
-// WITH its key (In stock, Not yet counted, Went Out on the last count) -- for
-// the Current stock XLSX download. params: { floor_id?, vendor_id? }; no
+// WITH its key (In stock, Went Out on the last count -- never a sticker not
+// yet scanned) -- for the Current stock XLSX download. params: { floor_id?, vendor_id? }; no
 // page params = every row.
 export async function listStockStickers(params) {
   const { data } = await api.get('/stock/keys', { params });
@@ -53,5 +53,13 @@ export async function listStockStickers(params) {
 
 export async function getStickerHistory(key) {
   const { data } = await api.get(`/stock/keys/${encodeURIComponent(key)}`);
+  return data;
+}
+
+// ADMIN/OWNER: what the stock is worth in rupees, per warehouse and article
+// (109). No date = live (today); a past count day = that day's packs at that
+// day's rates.
+export async function getStockValue(params) {
+  const { data } = await api.get('/stock/value', { params });
   return data;
 }

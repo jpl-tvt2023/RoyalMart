@@ -18,7 +18,9 @@ import { formatDate, formatDateTime } from '../../utils/formatters';
 // presses Enter) or the phone's camera. The day's first scan creates today's
 // count, every scan that day joins it (evening deliveries too), and at
 // midnight IST the day is finished: a pack seen before and not scanned today
-// is Out from tomorrow.
+// is Out from tomorrow. Expected is what was in stock on the last finished
+// day: a sticker never scanned is in no figure (client, 2026-12-16) -- its
+// first scan counts in Scanned today, and puts it in stock from then on.
 //
 // Every scan goes through a queue kept in localStorage (utils/scanQueue.js)
 // and is sent from there, so nothing is lost when the Wi-Fi drops or the page
@@ -347,7 +349,7 @@ export default function StockCountPanel({ operator, floors }) {
       <section className="bg-white rounded-xl border border-gray-200 p-4 space-y-4">
         <div className="grid grid-cols-3 gap-2 text-center">
           <Stat label="Scanned today" value={p.scanned} />
-          <Stat label="Expected" value={p.expected} hint="in stock or new" />
+          <Stat label="Expected" value={p.expected} hint="in stock on the last count" />
           <Stat label="To go" value={p.to_go} strong={p.to_go > 0} />
         </div>
 
@@ -379,14 +381,10 @@ export default function StockCountPanel({ operator, floors }) {
               </thead>
               <tbody>
                 {p.by_floor.map((f) => (
-                  <tr key={f.floor_id ?? 'none'} className={`border-b border-gray-100 ${floor?.id === f.floor_id ? 'bg-[#fdf0d5]/60' : ''}`}>
+                  <tr key={f.floor_id} className={`border-b border-gray-100 ${floor?.id === f.floor_id ? 'bg-[#fdf0d5]/60' : ''}`}>
                     <td className="px-3 py-2">
-                      {f.floor_id == null ? (
-                        <span className="font-medium text-gray-500" title="Packs never scanned have no floor yet — their first scan places them">Not scanned yet</span>
-                      ) : (
-                        <span className="font-medium text-[#003049]">{f.floor_name}</span>
-                      )}
-                      {f.floor_id != null && f.expected > 0 && f.scanned_here === 0 && (
+                      <span className="font-medium text-[#003049]">{f.floor_name}</span>
+                      {f.expected > 0 && f.scanned_here === 0 && (
                         <span className="ml-2 inline-block rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
                           nothing scanned yet
                         </span>

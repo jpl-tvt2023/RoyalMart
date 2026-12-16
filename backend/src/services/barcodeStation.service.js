@@ -25,6 +25,12 @@ const OPERATOR_MAX = 60;
 //             no preview, the job goes straight to the default printer
 const PRINT_MODES = ['dialog', 'direct'];
 
+// A batch prints ONCE, whole, for everyone -- station and Admin alike (client,
+// 2026-12-16, reversing 'reprint any time'). A failed print means a new entry
+// with new keys: the unprinted batch's keys are never scanned, so they never
+// count. The second attempt gets this, with a 409.
+const ALREADY_PRINTED = 'These barcodes have already been printed';
+
 // The shared station PIN: numeric, 4 to 8 digits (client's choice). Short PINs
 // are why the server also keeps a database-backed, escalating lockout.
 const PIN_RE = /^\d{4,8}$/;
@@ -164,7 +170,7 @@ function labelPageError(perPage, gapMm, marginMm, heightMm) {
 }
 
 module.exports = {
-  KEY_MIN, KEY_MAX, KEY_RE, PACK_SIZE_MAX, LABEL_COUNT_MAX, OPERATOR_MAX, PRINT_MODES, PIN_RE,
+  KEY_MIN, KEY_MAX, KEY_RE, PACK_SIZE_MAX, LABEL_COUNT_MAX, OPERATOR_MAX, PRINT_MODES, ALREADY_PRINTED, PIN_RE,
   LABEL_WIDTH_MIN, LABEL_WIDTH_MAX, LABEL_HEIGHT_MIN, LABEL_HEIGHT_MAX, SCAN_BATCH_MAX,
   LABELS_PER_PAGE_MAX, LABEL_GAP_MAX, PAGE_MARGIN_MAX,
   wholeNumberError, optionalPickError, batchFieldsError, normOperator, operatorError, printModeError, keyError, pinError, labelSizeError,
