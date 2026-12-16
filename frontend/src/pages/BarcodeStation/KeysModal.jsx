@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
-import { Download, Printer, Search } from 'lucide-react';
+import { Download, Search } from 'lucide-react';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import { getLabelBatchKeysAdmin } from '../../api/labelBatches.api';
 import { articleLabel, packSizeLabel, keyCountLabel } from '../../utils/barcodeStation';
 import { formatDateTime } from '../../utils/formatters';
-import { inputCls, openPrintSheet } from './stationHelpers';
+import { inputCls } from './stationHelpers';
 
 // Local copy of the house XLSX helper (see frontend/CLAUDE.md: it is
 // duplicated per page by design).
@@ -24,14 +24,12 @@ function downloadRows(filename, columns, rows) {
 
 // ADMIN ONLY. Every key of one batch: Label # -> Key, from the Admin API
 // (labelBatches.api.js -- the station API has no route that shows keys). A
-// filter box finds a label by its number or key, and a range opens the print
-// preview for just those stickers (a damaged roll, a box that lost its label).
+// filter box finds a label by its number or key. Viewing only: a batch prints
+// once, whole (2026-12-16), so there is no range or single-label reprint.
 // `highlightKey` marks the key a search found.
 export default function KeysModal({ batch, highlightKey, onClose }) {
   const [keys, setKeys] = useState(null);
   const [filter, setFilter] = useState('');
-  const [from, setFrom] = useState('1');
-  const [to, setTo] = useState(String(batch.label_count));
 
   useEffect(() => {
     let cancelled = false;
@@ -52,12 +50,6 @@ export default function KeysModal({ batch, highlightKey, onClose }) {
   }, [keys, filter]);
 
   const n = batch.label_count;
-  const rangeError = (() => {
-    const a = Number(from);
-    const b = Number(to);
-    if (!/^\d+$/.test(from) || !/^\d+$/.test(to) || a < 1 || b > n || a > b) return `Labels must be a range within 1 to ${n}`;
-    return null;
-  })();
 
   const exportKeys = () => {
     downloadRows(`label-batch-${batch.id}-keys`, [
@@ -103,22 +95,6 @@ export default function KeysModal({ batch, highlightKey, onClose }) {
               />
             </div>
           </label>
-          <div className="flex items-end gap-2">
-            <label className="block w-20">
-              <span className="block text-xs font-medium text-gray-600 mb-1">From label</span>
-              <input value={from} onChange={(e) => setFrom(e.target.value.replace(/\D/g, ''))} className={inputCls} inputMode="numeric" />
-            </label>
-            <label className="block w-20">
-              <span className="block text-xs font-medium text-gray-600 mb-1">To label</span>
-              <input value={to} onChange={(e) => setTo(e.target.value.replace(/\D/g, ''))} className={inputCls} inputMode="numeric" />
-            </label>
-            <Button
-              variant="secondary"
-              onClick={() => (rangeError ? toast.error(rangeError) : openPrintSheet(batch.id, from, to))}
-            >
-              <Printer size={15} /> Print range
-            </Button>
-          </div>
           <Button variant="outline" onClick={exportKeys} disabled={!keys?.length}>
             <Download size={15} /> Export
           </Button>
@@ -138,14 +114,6 @@ export default function KeysModal({ batch, highlightKey, onClose }) {
                   >
                     <span className="text-xs text-gray-400 tabular-nums">#{k.label_no}</span>
                     <span className="font-mono text-sm font-semibold text-[#003049] tracking-wider">{k.label_key}</span>
-                    <button
-                      type="button"
-                      onClick={() => openPrintSheet(batch.id, k.label_no, k.label_no)}
-                      className="p-1 rounded text-gray-400 hover:text-[#003049] hover:bg-gray-100"
-                      title={`Print label #${k.label_no} again`}
-                    >
-                      <Printer size={13} />
-                    </button>
                   </div>
                 );
               })}

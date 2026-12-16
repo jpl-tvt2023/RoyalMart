@@ -77,6 +77,17 @@ async function labelBatchCount(id) {
 const labelBatchMessage = (category, itemName, variant, count) =>
   `Cannot delete "${category} / ${itemName}${variant ? ` / ${variant}` : ''}" — ${count} Barcode Station label batch${count !== 1 ? 'es use' : ' uses'} it.`;
 
+// The stock rate card (109) also points at an article by id, and its dated
+// rates are the history behind past stock values -- so an article with rates
+// is not deleted either.
+async function stockRateCount(id) {
+  const { rows } = await db.execute({ sql: 'SELECT COUNT(*) AS c FROM article_rates WHERE article_id = ?', args: [id] });
+  return Number(rows[0].c);
+}
+
+const stockRateMessage = (category, itemName, variant) =>
+  `Cannot delete "${category} / ${itemName}${variant ? ` / ${variant}` : ''}" — it has stock rates.`;
+
 async function list(req, res, next) {
   try {
     // Two queries plus a JS join rather than GROUP_CONCAT: SQLite forbids a
@@ -244,6 +255,9 @@ async function remove(req, res, next) {
     if (batches) {
       return res.status(400).json({ message: labelBatchMessage(existing[0].category, existing[0].item_name, existing[0].variant, batches) });
     }
+    if (await stockRateCount(id)) {
+      return res.status(400).json({ message: stockRateMessage(existing[0].category, existing[0].item_name, existing[0].variant) });
+    }
 
     const { rows } = await db.execute({ sql: 'DELETE FROM packaging_raw_materials WHERE id = ? RETURNING category, item_name, variant', args: [id] });
     await logAction({
@@ -281,6 +295,7 @@ async function bulkDelete(req, res, next) {
       if (names.length) { skipped.push({ id: row.id, reason: referencedMessage(row.category, row.item_name, row.variant, names) }); continue; }
       const batches = await labelBatchCount(row.id);
       if (batches) skipped.push({ id: row.id, reason: labelBatchMessage(row.category, row.item_name, row.variant, batches) });
+      else if (await stockRateCount(row.id)) skipped.push({ id: row.id, reason: stockRateMessage(row.category, row.item_name, row.variant) });
       else deletableIds.push(row.id);
     }
     if (!deletableIds.length) return res.json({ deleted: 0, skipped });

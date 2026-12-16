@@ -5,13 +5,11 @@ import StitchingPrefixesTab from '../Configurations/StitchingPrefixesTab';
 import StitchingPartiesTab from '../Configurations/StitchingPartiesTab';
 import WarehousesTab from '../Configurations/WarehousesTab';
 import BarcodeStationTab from '../Configurations/BarcodeStationTab';
+import FloorsTab from '../Configurations/FloorsTab';
 import { useSessionState } from '../../hooks/useSessionState';
 import {
   listCompanies, createCompany, updateCompany, deleteCompany,
 } from '../../api/companies.api';
-import {
-  listFloors, createFloor, updateFloor, deleteFloor,
-} from '../../api/floors.api';
 
 const TABS = [
   { key: 'global', label: 'Global' },
@@ -29,7 +27,7 @@ const SUBTITLES = {
   stitchingPrefixes: 'Incoming-number prefixes, and the processing stage each one records',
   stitchingParties: 'Who material is sent to, and which jobs each party may be given',
   warehouses: 'Our own warehouses — where finished stock sits at the end of the Stitching chain',
-  floors: 'Where Barcode Station stock is — the floor each pack was last scanned on (a new pack has none until its first scan)',
+  floors: 'Where Barcode Station stock is — the floor each pack was last scanned on, and the warehouse each floor is in',
   barcodeStation: 'The public page warehouse staff label incoming stock on: its PIN, label page and link',
 };
 
@@ -74,17 +72,7 @@ export default function PurchaseConfig() {
       {tab === 'stitchingPrefixes' && <StitchingPrefixesTab />}
       {tab === 'stitchingParties' && <StitchingPartiesTab />}
       {tab === 'warehouses' && <WarehousesTab />}
-      {tab === 'floors' && (
-        <MasterTab
-          label="Floor"
-          labelPlural="floors"
-          entityType="floor"
-          listFn={listFloors}
-          createFn={createFloor}
-          updateFn={updateFloor}
-          deleteFn={deleteFloor}
-        />
-      )}
+      {tab === 'floors' && <FloorsTab />}
       {tab === 'barcodeStation' && <BarcodeStationTab />}
     </AppShell>
   );

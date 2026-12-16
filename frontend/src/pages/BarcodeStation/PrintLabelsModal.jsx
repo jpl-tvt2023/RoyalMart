@@ -4,56 +4,42 @@ import { Printer } from 'lucide-react';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import { printLabelBatch } from '../../api/station.api';
-import { articleLabel, packSizeLabel, keyCountLabel, printCountLabel } from '../../utils/barcodeStation';
-import { inputCls, loadKeyEncoder, pageOf, toPrintJob } from './stationHelpers';
+import {
+  ALREADY_PRINTED, articleLabel, isPrinted, packSizeLabel, keyCountLabel, printCountLabel,
+} from '../../utils/barcodeStation';
+import { loadKeyEncoder, pageOf, toPrintJob } from './stationHelpers';
 
-// Print an entry's labels from the station -- all of them, or a run of label
-// numbers (a jammed roll, a damaged sticker) -- without a sticker or a key ever
-// appearing on screen. The keys come back from the logged print call and go
-// straight to PrintPortal. Reprints are allowed any number of times; every one
-// is logged with the operator's name.
-export default function PrintLabelsModal({ batch, operator, printMode, label, onClose, onJob }) {
+// Print an entry's labels from the station -- the whole batch, ONCE (client,
+// 2026-12-16) -- without a sticker or a key ever appearing on screen. The keys
+// come back from the logged print call and go straight to PrintPortal. There is
+// no range and no reprint: a second print gets a 409 (ALREADY_PRINTED), shown
+// here, and `onStale` refreshes the list so the row shows it is printed.
+export default function PrintLabelsModal({ batch, operator, printMode, label, onClose, onJob, onStale }) {
   const n = batch.label_count;
   const page = pageOf(label);
-  const [scope, setScope] = useState('all');
-  const [from, setFrom] = useState('1');
-  const [to, setTo] = useState(String(n));
-  const [error, setError] = useState('');
+  const [error, setError] = useState(isPrinted(batch) ? ALREADY_PRINTED : '');
+  const [done, setDone] = useState(isPrinted(batch));
   const [busy, setBusy] = useState(false);
-
-  // The server's own message, so both sides read alike.
-  const rangeError = () => {
-    if (scope === 'all') return null;
-    const a = Number(from);
-    const b = Number(to);
-    if (!/^\d+$/.test(from) || !/^\d+$/.test(to) || a < 1 || b > n || a > b) return `Labels must be a range within 1 to ${n}`;
-    return null;
-  };
 
   const submit = async (e) => {
     e.preventDefault();
-    const err = rangeError();
-    if (err) { setError(err); return; }
+    if (done) return;
     setBusy(true);
     try {
-      const range = scope === 'all' ? {} : { from: Number(from), to: Number(to) };
-      const [data, encode] = await Promise.all([printLabelBatch(batch.id, operator, range), loadKeyEncoder()]);
+      const [data, encode] = await Promise.all([printLabelBatch(batch.id, operator), loadKeyEncoder()]);
       onJob(toPrintJob(data, encode));
     } catch (ex) {
       const status = ex.response?.status;
       const message = ex.response?.data?.message || 'Print failed';
       if (status === 400 || status === 409) setError(message);
       else if (status !== 401) toast.error(message);
+      if (status === 409 && message === ALREADY_PRINTED) {
+        setDone(true);
+        onStale?.();
+      }
       setBusy(false);
     }
   };
-
-  const radio = (value, label) => (
-    <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
-      <input type="radio" name="print-scope" checked={scope === value} onChange={() => { setScope(value); setError(''); }} />
-      {label}
-    </label>
-  );
 
   return (
     <Modal isOpen onClose={onClose} title={`Print batch #${batch.id}`} size="md">
@@ -68,22 +54,12 @@ export default function PrintLabelsModal({ batch, operator, printMode, label, on
           </p>
         </div>
 
-        <div className="space-y-2">
-          {radio('all', `All ${n} label${n !== 1 ? 's' : ''}`)}
-          {radio('range', 'Only some labels')}
-          {scope === 'range' && (
-            <div className="flex items-end gap-2 pl-6">
-              <label className="block w-24">
-                <span className="block text-xs font-medium text-gray-600 mb-1">From label</span>
-                <input value={from} onChange={(e) => { setFrom(e.target.value.replace(/\D/g, '')); setError(''); }} className={inputCls} inputMode="numeric" />
-              </label>
-              <label className="block w-24">
-                <span className="block text-xs font-medium text-gray-600 mb-1">To label</span>
-                <input value={to} onChange={(e) => { setTo(e.target.value.replace(/\D/g, '')); setError(''); }} className={inputCls} inputMode="numeric" />
-              </label>
-            </div>
-          )}
-        </div>
+        {!done && (
+          <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            All {n} label{n !== 1 ? 's' : ''} print together, and <strong>only once</strong> — there is no reprint.
+            Make sure the label printer is on and loaded first.
+          </p>
+        )}
 
         {printMode === 'direct' ? (
           <p className="text-xs text-gray-500">The labels go straight to the label printer. Nothing is shown on screen.</p>
@@ -98,7 +74,7 @@ export default function PrintLabelsModal({ batch, operator, printMode, label, on
 
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button type="submit" loading={busy}><Printer size={15} /> Print</Button>
+          <Button type="submit" loading={busy} disabled={done}><Printer size={15} /> Print</Button>
         </div>
       </form>
     </Modal>

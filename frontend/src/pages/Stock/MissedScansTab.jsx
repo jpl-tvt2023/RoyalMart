@@ -22,7 +22,7 @@ const COLS = 5;
 const STATUS_BADGE = {
   in_stock: { color: 'green', label: 'In stock' },
   out: { color: 'red', label: 'Out' },
-  not_counted: { color: 'gray', label: 'Not yet counted' },
+  not_counted: { color: 'gray', label: 'Never scanned' },
 };
 
 export default function MissedScansTab() {

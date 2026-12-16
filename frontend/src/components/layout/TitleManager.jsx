@@ -32,6 +32,7 @@ const TITLES = [
   ['/outbound/purchase-orders', 'Outbound Purchase Orders'],
   ['/outbound/stitching', 'Stitching'],
   ['/outbound/vendors', 'Outbound Vendors'],
+  ['/stock/rates', 'Stock Rates'],
   ['/stock', 'Stock'],
 ];
 

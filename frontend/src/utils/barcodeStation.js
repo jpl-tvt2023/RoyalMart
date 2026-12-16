@@ -19,6 +19,10 @@ export const OPERATOR_MAX = 60;
 // dialog, `direct` for kiosk PCs (Chrome/Edge with --kiosk-printing).
 export const PRINT_MODES = ['dialog', 'direct'];
 
+// A batch prints ONCE, whole, for everyone (client, 2026-12-16). The server
+// answers a second print with this, in a 409.
+export const ALREADY_PRINTED = 'These barcodes have already been printed';
+
 export const PIN_RE = /^\d{4,8}$/;
 
 // The sticker, in mm with at most one decimal (104).
@@ -154,5 +158,13 @@ export const packSizeLabel = (b) => (b ? `${b.pack_size}${b.unit_metric ? ` ${b.
 // "180 keys" / "1 key"
 export const keyCountLabel = (n) => `${n} key${Number(n) === 1 ? '' : 's'}`;
 
-// "printed 2×" / "not printed yet"
-export const printCountLabel = (n) => (Number(n) > 0 ? `printed ${n}×` : 'not printed yet');
+// "printed" / "not printed yet". A batch prints once -- an older batch, printed
+// before the rule, may have a count above 1, and is just "printed" too.
+export const printCountLabel = (n) => (Number(n) > 0 ? 'printed' : 'not printed yet');
+
+// Whether a batch has had its one print.
+export const isPrinted = (b) => Number(b?.print_count) > 0;
+
+// "N scanned" -- keys seen on at least one stock count. For reference on the
+// batch list only: a key counts in stock only from its first scan.
+export const scannedCountLabel = (n) => `${Number(n) || 0} scanned`;

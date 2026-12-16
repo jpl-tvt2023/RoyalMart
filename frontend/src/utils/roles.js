@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, ClipboardList, Package, Truck, ClipboardCheck, Timer,
   Tag, Settings, Users, SlidersHorizontal,
-  ShoppingCart, PackageSearch, PackageOpen, Send, Store, Building2, Boxes, Scissors, Undo2,
+  ShoppingCart, PackageSearch, PackageOpen, Send, Store, Building2, Boxes, Scissors, Undo2, IndianRupee,
 } from 'lucide-react';
 
 export const ROLES = {
@@ -125,6 +125,13 @@ export const NAV = [
         icon: Boxes,
         description: 'Stickered stock from the daily counts',
         roles: ALL_ROLES,
+      },
+      {
+        label: 'Stock Rates',
+        path: '/stock/rates',
+        icon: IndianRupee,
+        description: "Today's price per article — what stock is valued at",
+        roles: ADMIN_ONLY,
       },
     ],
   },
