@@ -8,7 +8,7 @@ import CameraScanner from './CameraScanner';
 import { inputCls, beep, unlockAudio } from './stationHelpers';
 import { getTodayCount, sendScans } from '../../api/station.api';
 import { keyError, articleLabel, packSizeLabel } from '../../utils/barcodeStation';
-import { enqueue, nextBatch, removeSent, loadQueue, saveQueue } from '../../utils/scanQueue';
+import { enqueue, nextBatch, removeSent, loadQueue, saveQueue, ownResend } from '../../utils/scanQueue';
 import { formatDate, formatDateTime } from '../../utils/formatters';
 
 // The daily stock count on the public station (migrations 102, 103).
@@ -97,12 +97,15 @@ export default function StockCountPanel({ operator, floors }) {
   const [card, setCard] = useState(null);
   const [recent, setRecent] = useState([]);
   const [pending, setPending] = useState(() => loadQueue().length);
-  const [offline, setOffline] = useState(false);
+  // null, 'offline' (no answer at all) or 'slow' (the send timed out).
+  const [trouble, setTrouble] = useState(null);
   const [camera, setCamera] = useState(false);
   const [allArticles, setAllArticles] = useState(false);
 
   const queueRef = useRef(null);
   const sendingRef = useRef(false);
+  // Keys whose send timed out: their re-send may find them already taken.
+  const retriedRef = useRef(new Set());
   const lastProgressRef = useRef(0);
   const progressTimerRef = useRef(null);
   const inputRef = useRef(null);
@@ -140,9 +143,16 @@ export default function StockCountPanel({ operator, floors }) {
     try {
       const res = await sendScans(batch);
       setQueue(removeSent(queueRef.current, batch));
-      setOffline(false);
+      setTrouble(null);
       const stamp = Date.now();
-      const cards = res.results.map((r) => ({ ...cardFor(r), id: `${r.key}:${stamp}` }));
+      // A re-send of a timed-out request that had in fact gone through comes
+      // back already_counted by this very operator: that is this scan, Counted.
+      const retried = retriedRef.current;
+      const cards = res.results.map((r) => ({
+        ...cardFor(ownResend(r, batch.operator, retried) ? { ...r, status: 'counted' } : r),
+        id: `${r.key}:${stamp}`,
+      }));
+      for (const k of batch.keys) retried.delete(String(k));
       if (cards.length) {
         setCard(cards[cards.length - 1]);
         setRecent((prev) => [...cards.slice().reverse(), ...prev].slice(0, RECENT_MAX));
@@ -159,8 +169,17 @@ export default function StockCountPanel({ operator, floors }) {
     } catch (err) {
       const status = err.response?.status;
       if (!err.response) {
-        setOffline(true); // retried on the timer
+        // Both are retried on the timer: the batch stays queued. A timeout
+        // (ECONNABORTED, or ETIMEDOUT under axios' clarifyTimeoutError) means
+        // the server is up but slow -- and may still commit this batch.
+        if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
+          setTrouble('slow');
+          for (const k of batch.keys) retriedRef.current.add(String(k));
+        } else {
+          setTrouble('offline');
+        }
       } else if (status === 400) {
+        for (const k of batch.keys) retriedRef.current.delete(String(k));
         setQueue(removeSent(queueRef.current, batch));
         toast.error(err.response.data?.message || 'Some scans were refused');
         again = queueRef.current.length > 0;
@@ -334,12 +353,16 @@ export default function StockCountPanel({ operator, floors }) {
           </div>
         )}
 
-        {(pending > 0 || offline) && (
-          <div className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm ${offline ? 'bg-amber-50 text-amber-800' : 'bg-gray-50 text-gray-600'}`}>
-            {offline ? <CloudOff size={16} /> : <Loader2 size={16} className="animate-spin" />}
-            {offline
+        {(pending > 0 || trouble) && (
+          <div className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm ${trouble ? 'bg-amber-50 text-amber-800' : 'bg-gray-50 text-gray-600'}`}>
+            {trouble === 'offline'
+              ? <CloudOff size={16} className="shrink-0" />
+              : <Loader2 size={16} className="shrink-0 animate-spin" />}
+            {trouble === 'offline'
               ? `No connection — ${pending} scan${pending !== 1 ? 's' : ''} waiting. Keep scanning: they are saved on this device and will be sent when the connection is back.`
-              : `${pending} waiting to send…`}
+              : trouble === 'slow'
+                ? `The server is slow to answer — ${pending} scan${pending !== 1 ? 's' : ''} waiting. Keep scanning: they are saved on this device and will be sent shortly.`
+                : `${pending} waiting to send…`}
           </div>
         )}
 

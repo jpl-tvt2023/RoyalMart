@@ -10,6 +10,13 @@
 // ARRIVES -- so an item carries no count, only { floor_id, operator, key }.
 // Pure functions over that array, plus load/save wrappers that survive
 // storage that throws (private windows, blocked site data). No backend twin.
+//
+// One request is in flight at a time, and it gives up after 15 s
+// (station.api.js SCAN_TIMEOUT_MS), so a hung request cannot freeze the queue:
+// its batch stays queued and is re-sent. The timed-out request may still have
+// committed on the server, in which case the re-send comes back
+// already_counted by this same operator -- ownResend spots that, so the card
+// says Counted rather than "Already scanned today".
 
 export const QUEUE_KEY = 'roms:barcodeStation:pendingScans';
 
@@ -38,6 +45,20 @@ export function nextBatch(queue, max = SEND_MAX) {
 export function removeSent(queue, batch) {
   const sent = new Set(batch.keys);
   return queue.filter((q) => !(sameGroup(q, batch) && sent.has(q.key)));
+}
+
+// The operator as the server stores it (normOperator): trimmed, inner spaces
+// collapsed.
+const normName = (s) => String(s || '').trim().replace(/\s+/g, ' ');
+
+// A re-sent scan the server already took from this device's earlier (timed-out)
+// send. `retried` is the Set of keys whose send timed out.
+export function ownResend(result, operator, retried) {
+  return !!result
+    && result.status === 'already_counted'
+    && !!retried && retried.has(String(result.key))
+    && normName(result.scanned_by) !== ''
+    && normName(result.scanned_by) === normName(operator);
 }
 
 const valid = (q) => q && Number.isInteger(q.floor_id)

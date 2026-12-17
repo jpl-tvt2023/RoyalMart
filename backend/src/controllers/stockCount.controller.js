@@ -265,7 +265,12 @@ async function today(req, res, next) {
 //                    this floor or any other. counted_on names the floor
 //                    today's scan was on. Re-sending a queued scan lands here
 //                    too, harmlessly.
+// A scan slower than this logs its timings (console.warn), so a stall can be
+// read from the Vercel request logs: which step the time went into.
+const SLOW_SCAN_MS = 3000;
+
 async function scan(req, res, next) {
+  const t0 = Date.now();
   try {
     const opErr = operatorError(req.body?.operator);
     if (opErr) return res.status(400).json({ message: opErr });
@@ -282,7 +287,13 @@ async function scan(req, res, next) {
     const keys = [...new Set(req.body.keys.map((k) => String(k).trim()))].map(Number);
     const marks = keys.map(() => '?').join(', ');
 
+    // Timing marks for the slow-scan log. Over Turso HTTP the BEGIN -- and so
+    // the wait for the write lock -- is paid by the tx's first statement.
+    const tPre = Date.now();
     const tx = await db.transaction('write');
+    const tOpen = Date.now();
+    let tLock = tOpen;
+    let tBody = tOpen;
     let count = null;
     let inserted = new Set();
     // The floor each pack was already counted on today, and the floor of its
@@ -294,6 +305,7 @@ async function scan(req, res, next) {
       // One clock for the whole batch, so a scan at midnight cannot straddle
       // two days.
       const day = await istToday(tx);
+      tLock = Date.now();
       // UNIQUE (count_date): two PCs sending the day's first scans at once
       // share one row.
       const created = (await tx.execute({
@@ -344,6 +356,7 @@ async function scan(req, res, next) {
       if (created && !inserted.size) {
         // Only unknown keys: no count for the day. An empty finished day would
         // mark every pack Out.
+        tBody = Date.now();
         await tx.rollback();
         count = null;
       } else {
@@ -357,12 +370,14 @@ async function scan(req, res, next) {
             entityId: count.id,
           });
         }
+        tBody = Date.now();
         await tx.commit();
       }
     } catch (e) {
       await tx.rollback();
       throw e;
     }
+    const tCommit = Date.now();
 
     const [packs, total, floors] = await Promise.all([
       db.execute({ sql: `SELECT k.label_key, ${PACK_COLS} FROM label_keys x ${PACK_JOINS('x.label_key')} WHERE x.label_key IN (${marks})`, args: keys }),
@@ -393,6 +408,20 @@ async function scan(req, res, next) {
         ...who,
       };
     });
+    const tAfter = Date.now();
+    if (tAfter - t0 > SLOW_SCAN_MS) {
+      console.warn('[station scan] slow', {
+        total: tAfter - t0,
+        pre: tPre - t0,
+        open: tOpen - tPre,
+        lock: tLock - tOpen,
+        body: tBody - tLock,
+        commit: tCommit - tBody,
+        after: tAfter - tCommit,
+        keys: keys.length,
+        operator,
+      });
+    }
     res.json({ results, scanned: num(total.rows[0].n), floor: { id: floorId, name: floor.name }, count });
   } catch (err) { next(err); }
 }
