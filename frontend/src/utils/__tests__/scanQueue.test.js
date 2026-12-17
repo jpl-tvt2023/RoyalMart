@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach } from 'vitest';
 import {
-  enqueue, nextBatch, removeSent, loadQueue, saveQueue, QUEUE_KEY, SEND_MAX,
+  enqueue, nextBatch, removeSent, loadQueue, saveQueue, ownResend, QUEUE_KEY, SEND_MAX,
 } from '../scanQueue';
 
 // The station's pending-scan queue (stock counts, migrations 102, 103): scans
@@ -65,5 +65,32 @@ describe('loadQueue / saveQueue', () => {
       { count_id: 4, ...scan('55555555') },
     ]));
     expect(loadQueue()).toEqual([scan('48213907'), scan('55555555')]);
+  });
+});
+
+// A send that timed out may still have committed: its re-send then comes back
+// already_counted by the same operator, and is this device's own scan.
+describe('ownResend', () => {
+  const repeat = (over = {}) => ({ key: '48213907', status: 'already_counted', scanned_by: 'Suresh', ...over });
+  const retried = new Set(['48213907']);
+
+  test('own re-send of a timed-out scan', () => {
+    expect(ownResend(repeat(), 'Suresh', retried)).toBe(true);
+  });
+
+  test('another operator got there first', () => {
+    expect(ownResend(repeat({ scanned_by: 'Ravi' }), 'Suresh', retried)).toBe(false);
+  });
+
+  test('a key that was never retried is a real repeat', () => {
+    expect(ownResend(repeat(), 'Suresh', new Set())).toBe(false);
+  });
+
+  test('a counted result is not a re-send', () => {
+    expect(ownResend(repeat({ status: 'counted' }), 'Suresh', retried)).toBe(false);
+  });
+
+  test('names compare as the server stores them (trimmed, spaces collapsed)', () => {
+    expect(ownResend(repeat({ scanned_by: 'Ram Kumar' }), '  Ram   Kumar ', retried)).toBe(true);
   });
 });

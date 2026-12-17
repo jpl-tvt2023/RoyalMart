@@ -133,7 +133,14 @@ export async function getTodayCount() {
 // earlier day, when that was another one), and every later scan that day is
 // rejected as already_counted (counted_on names the floor it was counted on).
 // Re-sending is harmless. The server puts the scans into TODAY's count.
+//
+// A send gives up after SCAN_TIMEOUT_MS (rejecting with code ECONNABORTED and
+// no response) so one hung request cannot freeze the phone's queue: the batch
+// stays queued and the panel re-sends it. The timed-out request may still have
+// committed -- scanQueue.ownResend tells that re-send's answer apart.
+export const SCAN_TIMEOUT_MS = 15000;
+
 export async function sendScans({ operator, floor_id, keys }) {
-  const { data } = await station.post('/counts/today/scans', { operator, floor_id, keys });
+  const { data } = await station.post('/counts/today/scans', { operator, floor_id, keys }, { timeout: SCAN_TIMEOUT_MS });
   return data;
 }
