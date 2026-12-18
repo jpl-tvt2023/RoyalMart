@@ -38,7 +38,12 @@ import { formatDate, formatDateTime } from '../../utils/formatters';
 
 const FLOOR_KEY = 'roms:barcodeStation:countFloor';
 const RETRY_MS = 3000;
-const PROGRESS_EVERY_MS = 4000;
+// The progress panel (expected / found / to go, by floor and article) refreshes
+// at most this often while scans stream in. Every phone runs it, so on
+// 2026-12-18 seven phones at every 4 s kept the database busy enough that scan
+// writes waited 16-63 s. The Scanned total stays live regardless: each scan
+// response patches it.
+const PROGRESS_EVERY_MS = 60000;
 const RECENT_MAX = 8;
 const ARTICLES_SHOWN = 6;
 
@@ -125,8 +130,8 @@ export default function StockCountPanel({ operator, floors }) {
     .catch((err) => { if (err.response?.status !== 401) toast.error(err.response?.data?.message || 'Could not load the stock count'); })
     .finally(() => setLoading(false)), []);
 
-  // Progress is a heavier read than a scan: refresh it at most every few
-  // seconds while scans stream in.
+  // Progress is a heavier read than a scan: refresh it at most once every
+  // PROGRESS_EVERY_MS while scans stream in.
   const refreshSoon = useCallback(() => {
     if (progressTimerRef.current) return;
     const wait = Math.max(0, PROGRESS_EVERY_MS - (Date.now() - lastProgressRef.current));

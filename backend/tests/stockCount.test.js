@@ -2,6 +2,7 @@ const request = require('supertest');
 const bcrypt = require('bcryptjs');
 const app = require('../app');
 const { db } = require('./helpers/db');
+const { STATE_CTES } = require('../src/services/stockCount.service');
 
 // Daily stock counts (migrations 102, 103): the station's scans and the
 // portal's reports. The rules under test:
@@ -73,6 +74,40 @@ async function batchWithKeys({ articleId, packSize, labels }) {
     args: [draft.body.id],
   });
   return rows.map((r) => String(r.label_key));
+}
+
+// The station's progress must match the full state rules. Since 2026-12-18
+// progressOf reads only the last finished day's scans and today's (In Stock on
+// the last finished day = scanned on it) instead of walking every sighting
+// through STATE_CTES. This runs the STATE_CTES form it replaced and compares
+// the expected / found figures per floor and per article. Returns the progress.
+async function expectProgressMatchesStateRules() {
+  const res = await today();
+  expect(res.status).toBe(200);
+  const p = res.body.progress;
+  const { rows } = await db.execute({
+    sql: `WITH ${STATE_CTES},
+            kf AS (SELECT s.label_key, MAX(c.seq) AS last_fin
+                     FROM stock_count_scans s JOIN cc c ON c.id = s.count_id GROUP BY s.label_key),
+            cur AS (SELECT label_key FROM stock_count_scans WHERE count_id = ?),
+            exp AS (SELECT st.article_id, st.seen_floor_id AS floor_id, (cur.label_key IS NOT NULL) AS found
+                      FROM kstate st
+                      LEFT JOIN kf ON kf.label_key = st.label_key
+                      LEFT JOIN cur ON cur.label_key = st.label_key
+                     WHERE kf.last_fin = (SELECT seq FROM latest))
+          SELECT 'floor' AS dim, floor_id AS id, COUNT(*) AS expected, SUM(found) AS found FROM exp GROUP BY floor_id
+          UNION ALL
+          SELECT 'article', article_id, COUNT(*), SUM(found) FROM exp GROUP BY article_id`,
+    args: [res.body.count ? res.body.count.id : 0],
+  });
+  const byId = (a, b) => a[0] - b[0];
+  const rule = (dim) => rows.filter((r) => r.dim === dim)
+    .map((r) => [Number(r.id), Number(r.expected), Number(r.found)]).sort(byId);
+  // A floor with only today's scans and nothing expected has no rule row.
+  expect(p.by_floor.filter((f) => f.expected > 0).map((f) => [f.floor_id, f.expected, f.found]).sort(byId))
+    .toEqual(rule('floor'));
+  expect(p.by_article.map((a) => [a.article_id, a.expected, a.found]).sort(byId)).toEqual(rule('article'));
+  return p;
 }
 
 const summaryRow = (body, articleId, floorId) => body.rows.find((r) => r.article_id === articleId && r.floor_id === floorId);
@@ -294,6 +329,7 @@ describe('Stock counts — day 1 (the baseline)', () => {
     ]);
     expect(p.by_floor.find((f) => f.floor_id === null)).toBeUndefined();
     expect(p.by_article).toEqual([]);
+    await expectProgressMatchesStateRules();
   });
 
   test('no station response ever mentions Out or missed scans', async () => {
@@ -406,12 +442,14 @@ describe('Stock counts — day 3: an evening delivery, and the Out pack comes ba
     // station would learn it had been Out. Box 2 and the new pack have never
     // been scanned, so they are not expected either.
     expect((await today()).body.progress).toMatchObject({ expected: 3, found: 1 });
+    await expectProgressMatchesStateRules();
 
     const res = await scan(fx.floor1, [fx.evening[0], fx.box[0], fx.box[1]]);
     expect(res.body.count.id).toBe(counts.c3);
     await scan(fx.floor2, [fx.carton[1]]);
     // The new pack and box 1 are scanned, not found: neither was expected.
     expect((await today()).body.progress).toMatchObject({ scanned: 5, expected: 3, found: 3, to_go: 0 });
+    await expectProgressMatchesStateRules();
 
     const sum = await stock('/summary');
     // Box 0, box 1 (back) and the evening pack, all before midnight.
@@ -446,6 +484,8 @@ describe('Stock counts — day 3: an evening delivery, and the Out pack comes ba
 describe('Stock counts — days 4 and 5: a short day, and who may see what', () => {
   test('day 4 is short -- only box 0 scanned -- so every other counted pack goes Out', async () => {
     counts.c4 = (await scan(fx.floor1, [fx.box[0]])).body.count.id;
+    // Expected: the five packs scanned on day 3. Only box 0 found so far.
+    expect(await expectProgressMatchesStateRules()).toMatchObject({ expected: 5, found: 1, to_go: 4 });
     await nextDay();
     // Box 1, the evening pack and both cartons. Box 2 was never counted.
     expect((await stock(`/counts/${counts.c4}`)).body.count).toMatchObject({ found: 1, out_packs: 4 });
@@ -454,6 +494,9 @@ describe('Stock counts — days 4 and 5: a short day, and who may see what', () 
   test('day 5 finds the evening pack and carton 0 again: they become missed scans on day 4', async () => {
     counts.c5 = (await scan(fx.floor1, [fx.box[0], fx.evening[0]])).body.count.id;
     await scan(fx.floor2, [fx.carton[0]]);
+    // Expected is day 4's only pack, box 0. The evening pack and carton 0 come
+    // back from Out: scanned, never expected -- the station cannot tell.
+    expect(await expectProgressMatchesStateRules()).toMatchObject({ scanned: 3, expected: 1, found: 1, to_go: 0 });
     await nextDay();
     // Box 1 and carton 1, last seen on day 3, are the only real Outs on day 4.
     expect((await stock(`/counts/${counts.c4}`)).body.count).toMatchObject({ found: 1, out_packs: 2 });
@@ -580,6 +623,12 @@ describe('Stock counts — the Admin sticker list behind Current stock (the XLSX
     const day6 = await scan(fx.floor1, [fx.box[0], fx.carton[0]]);
     counts.c6 = day6.body.count.id;
     expect(day6.body.results.map((r) => r.moved_from)).toEqual([null, fx.floor2Name]);
+    // Progress follows the move: carton 0, on floor 2 on day 5, is found on
+    // floor 1 today, so floor 1 expects all three of day 5's packs.
+    const p6 = await expectProgressMatchesStateRules();
+    expect(p6).toMatchObject({ expected: 3, found: 2, to_go: 1 });
+    expect(p6.by_floor.find((f) => f.floor_id === fx.floor1)).toMatchObject({ expected: 3, found: 2 });
+    expect(p6.by_floor.find((f) => f.floor_id === fx.floor2)).toBeUndefined();
     await nextDay();
     const days = Object.fromEntries((await stock('/counts')).body.rows.map((c) => [c.id, c.count_date]));
 

@@ -156,30 +156,41 @@ async function todayCount() {
 // only from its first scan), and neither is a pack that was Out -- if either
 // turns up it is simply counted in `scanned`, and the expected figure does not
 // move, so the station cannot tell it was Out.
-// countId is today's count, or null before the day's first scan.
-async function progressOf(countId) {
+//
+// "In Stock on the last finished day" is exactly "scanned on the last finished
+// day" (kstate: last sighting >= the latest finished seq), so the expected set
+// is that ONE day's scans -- read by the scans' primary key, never by walking
+// every sighting through STATE_CTES. That walk cost ~1.3 s of database time per
+// call by 2026-12-18 (100k sightings, growing daily); every phone polls this,
+// and seven phones kept scan writes waiting 16-63 s for the write lock. Each
+// pack is on its floor of today's scan once found, else of that day's
+// (kstate.seen_floor_id: the floor of its latest day's scan). Pinned against
+// the STATE_CTES form by "progress matches the full state rules" in
+// tests/stockCount.test.js.
+//
+// countId is today's count, or null before the day's first scan; lastId the
+// latest finished count's, or null before Day 1 has finished (nothing is
+// expected then).
+async function progressOf(countId, lastId) {
   const id = countId ?? 0;
   const [groups, scannedHere, floors, total, byOperator] = await Promise.all([
     db.execute({
-      sql: `WITH ${STATE_CTES},
-              kf AS (SELECT s.label_key, MAX(c.seq) AS last_fin
-                       FROM stock_count_scans s JOIN cc c ON c.id = s.count_id GROUP BY s.label_key),
-              cur AS (SELECT label_key FROM stock_count_scans WHERE count_id = ?),
-              exp AS (
-                SELECT st.article_id, st.seen_floor_id AS floor_id,
-                       (cur.label_key IS NOT NULL) AS found
-                  FROM kstate st
-                  LEFT JOIN kf ON kf.label_key = st.label_key
-                  LEFT JOIN cur ON cur.label_key = st.label_key
-                 WHERE kf.last_fin = (SELECT seq FROM latest)
-              )
+      sql: `WITH exp AS (
+              SELECT b.article_id, COALESCE(t.floor_id, s.floor_id) AS floor_id,
+                     (t.label_key IS NOT NULL) AS found
+                FROM stock_count_scans s
+                JOIN label_keys k     ON k.label_key = s.label_key
+                JOIN label_batches b  ON b.id = k.batch_id
+                LEFT JOIN stock_count_scans t ON t.count_id = ? AND t.label_key = s.label_key
+               WHERE s.count_id = ?
+            )
             SELECT 'floor' AS dim, e.floor_id AS id, NULL AS label, COUNT(*) AS expected, SUM(e.found) AS found
               FROM exp e GROUP BY e.floor_id
             UNION ALL
             SELECT 'article', e.article_id, ${ARTICLE_LABEL_SQL('prm')}, COUNT(*), SUM(e.found)
               FROM exp e JOIN packaging_raw_materials prm ON prm.id = e.article_id
              GROUP BY e.article_id`,
-      args: [id],
+      args: [id, lastId ?? 0],
     }),
     db.execute({
       sql: 'SELECT floor_id, COUNT(*) AS n FROM stock_count_scans WHERE count_id = ? GROUP BY floor_id',
@@ -247,7 +258,7 @@ async function today(req, res, next) {
     res.json({
       today: day,
       count,
-      progress: await progressOf(count ? count.id : null),
+      progress: await progressOf(count ? count.id : null, last ? last.id : null),
       last_finished: last,
     });
   } catch (err) { next(err); }
