@@ -17,6 +17,12 @@
 // committed on the server, in which case the re-send comes back
 // already_counted by this same operator -- ownResend spots that, so the card
 // says Counted rather than "Already scanned today".
+//
+// A key the server has ANSWERED today is never sent again from this device
+// (rememberAnswers / knownAnswer): the answer cannot change until midnight --
+// one scan per pack per day -- so a re-scan is shown from memory. This matters
+// for the Android camera, which reads every sticker in its frame and would
+// otherwise re-send each scanned one every 2 s, each a write request.
 
 export const QUEUE_KEY = 'roms:barcodeStation:pendingScans';
 
@@ -59,6 +65,40 @@ export function ownResend(result, operator, retried) {
     && !!retried && retried.has(String(result.key))
     && normName(result.scanned_by) !== ''
     && normName(result.scanned_by) === normName(operator);
+}
+
+// Today in IST from this device's clock (phones keep theirs network-synced).
+// Tags the remembered answers, so they lapse at midnight like the count does.
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+export function istDay(now = Date.now()) {
+  return new Date(now + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+// The server's answers to a scan request, remembered per key for `day`.
+// Returns a NEW Map key -> { day, result }. A pack counted now is stored as
+// the server would answer a second scan of it: already_counted on `floorName`,
+// with the same pack and "Scanned at ... by ...". already_counted and unknown
+// are stored as they came.
+export function rememberAnswers(known, results, floorName, day) {
+  const next = new Map(known);
+  for (const r of results || []) {
+    if (!r || r.key == null) continue;
+    const result = r.status === 'counted'
+      ? {
+        key: String(r.key), status: 'already_counted', pack: r.pack,
+        counted_on: floorName || null, scanned_at: r.scanned_at ?? null, scanned_by: r.scanned_by ?? null,
+      }
+      : r;
+    next.set(String(r.key), { day, result });
+  }
+  return next;
+}
+
+// The remembered answer for `key` on `day`, or null -- an answer from an
+// earlier day never matches, so after midnight the pack is sent again.
+export function knownAnswer(known, key, day) {
+  const hit = known?.get(String(key));
+  return hit && hit.day === day ? hit.result : null;
 }
 
 const valid = (q) => q && Number.isInteger(q.floor_id)

@@ -8,7 +8,9 @@ import CameraScanner from './CameraScanner';
 import { inputCls, beep, unlockAudio } from './stationHelpers';
 import { getTodayCount, sendScans } from '../../api/station.api';
 import { keyError, articleLabel, packSizeLabel } from '../../utils/barcodeStation';
-import { enqueue, nextBatch, removeSent, loadQueue, saveQueue, ownResend } from '../../utils/scanQueue';
+import {
+  enqueue, nextBatch, removeSent, loadQueue, saveQueue, ownResend, istDay, rememberAnswers, knownAnswer,
+} from '../../utils/scanQueue';
 import { formatDate, formatDateTime } from '../../utils/formatters';
 
 // The daily stock count on the public station (migrations 102, 103).
@@ -25,7 +27,10 @@ import { formatDate, formatDateTime } from '../../utils/formatters';
 // Every scan goes through a queue kept in localStorage (utils/scanQueue.js)
 // and is sent from there, so nothing is lost when the Wi-Fi drops or the page
 // reloads. Re-sending is harmless: the server keeps one scan per sticker per
-// day.
+// day. A sticker that already has an answer today is not sent again at all:
+// its card comes from memory (scanQueue.knownAnswer). The Android camera reads
+// every sticker in its frame, so a scanned one left in view is shown once and
+// then ignored for CAMERA_QUIET_MS -- no card flipping, no beeps, no requests.
 //
 // LOCATION COMES FROM THE SCAN (client, 2026-11-27). An entry has no floor, so
 // a pack has none until its first scan, which puts it on the floor picked
@@ -44,6 +49,10 @@ const RETRY_MS = 3000;
 // writes waited 16-63 s. The Scanned total stays live regardless: each scan
 // response patches it.
 const PROGRESS_EVERY_MS = 60000;
+// The camera hands over every sticker in its frame about every 2 s. One it has
+// already shown an answer for (or that is waiting to be sent) stays quiet this
+// long, so a scanned sticker left in view does not keep taking over the card.
+const CAMERA_QUIET_MS = 30000;
 const RECENT_MAX = 8;
 const ARTICLES_SHOWN = 6;
 
@@ -111,6 +120,11 @@ export default function StockCountPanel({ operator, floors }) {
   const sendingRef = useRef(false);
   // Keys whose send timed out: their re-send may find them already taken.
   const retriedRef = useRef(new Set());
+  // key -> { day, result }: the server's answer for each key sent today. Such a
+  // key is never sent again today (memory only: a reload costs one request).
+  const knownRef = useRef(new Map());
+  // key -> when the camera last showed a card for it (CAMERA_QUIET_MS).
+  const shownRef = useRef(new Map());
   const lastProgressRef = useRef(0);
   const progressTimerRef = useRef(null);
   const inputRef = useRef(null);
@@ -158,6 +172,9 @@ export default function StockCountPanel({ operator, floors }) {
         id: `${r.key}:${stamp}`,
       }));
       for (const k of batch.keys) retried.delete(String(k));
+      // The answers cannot change until midnight: remember them, so these keys
+      // are never sent again today.
+      knownRef.current = rememberAnswers(knownRef.current, res.results, res.floor?.name, istDay());
       if (cards.length) {
         setCard(cards[cards.length - 1]);
         setRecent((prev) => [...cards.slice().reverse(), ...prev].slice(0, RECENT_MAX));
@@ -228,7 +245,18 @@ export default function StockCountPanel({ operator, floors }) {
     return () => document.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
-  const handleKey = (raw) => {
+  // The camera's repeat reads of a sticker it has just shown are dropped
+  // silently for CAMERA_QUIET_MS. Returns true when this read is one of them.
+  const cameraQuiet = (key, source) => {
+    if (source !== 'camera') return false;
+    const now = Date.now();
+    if (now - (shownRef.current.get(key) || 0) < CAMERA_QUIET_MS) return true;
+    shownRef.current.set(key, now);
+    return false;
+  };
+
+  // source: 'typed' (the scan box: a gun or the keyboard) or 'camera'.
+  const handleKey = (raw, source = 'typed') => {
     const key = String(raw || '').trim();
     if (!key) return;
     if (!floor) {
@@ -242,12 +270,25 @@ export default function StockCountPanel({ operator, floors }) {
       beep('error');
       return;
     }
+    // Answered today already: show that answer again, without asking the server.
+    const known = knownAnswer(knownRef.current, key, istDay());
+    if (known) {
+      if (cameraQuiet(key, source)) return;
+      const c = { ...cardFor(known), id: `${key}:${Date.now()}` };
+      setCard(c);
+      setRecent((prev) => [c, ...prev].slice(0, RECENT_MAX));
+      beep(c.kind);
+      return;
+    }
     const { queue, added } = enqueue(queueRef.current, { floor_id: floor.id, operator, key });
     if (!added) {
+      if (cameraQuiet(key, source)) return;
       setCard({ kind: 'info', title: 'Already scanned', detail: `Key ${key} is waiting to be sent.` });
       beep('info');
       return;
     }
+    // A new read: mark it shown, so the camera's next reads of it stay quiet.
+    if (source === 'camera') shownRef.current.set(key, Date.now());
     setQueue(queue);
     setCard({ kind: 'wait', title: 'Sending…', detail: `Key ${key}` });
     flushRef.current();
