@@ -26,6 +26,10 @@ app.use(cors({
     else cb(new Error('Not allowed by CORS'));
   },
   credentials: true,
+  // Let browsers cache the preflight (Chrome caps it at 2 h). Without it they
+  // re-ask with an OPTIONS request whenever 5 s pass between calls, so every
+  // Barcode Station scan on a weak warehouse 4G paid two round trips, not one.
+  maxAge: 7200,
 }));
 app.use(express.json({ limit: '256kb' }));
 app.use(cookieParser());
