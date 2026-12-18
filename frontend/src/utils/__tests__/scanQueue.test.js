@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach } from 'vitest';
 import {
-  enqueue, nextBatch, removeSent, loadQueue, saveQueue, ownResend, QUEUE_KEY, SEND_MAX,
+  enqueue, nextBatch, removeSent, loadQueue, saveQueue, ownResend, istDay, rememberAnswers, knownAnswer,
+  QUEUE_KEY, SEND_MAX,
 } from '../scanQueue';
 
 // The station's pending-scan queue (stock counts, migrations 102, 103): scans
@@ -92,5 +93,49 @@ describe('ownResend', () => {
 
   test('names compare as the server stores them (trimmed, spaces collapsed)', () => {
     expect(ownResend(repeat({ scanned_by: 'Ram Kumar' }), '  Ram   Kumar ', retried)).toBe(true);
+  });
+});
+
+// A key the server has answered today is never sent again from this device:
+// the answer cannot change until midnight (one scan per pack per day).
+describe('rememberAnswers / knownAnswer / istDay', () => {
+  const pack = { vendor_name: 'Amol Labels', label_no: 5, label_count: 15 };
+  const DAY = '2026-12-18';
+
+  test('istDay is the date in IST', () => {
+    expect(istDay(Date.parse('2026-12-17T19:00:00Z'))).toBe('2026-12-18');
+    expect(istDay(Date.parse('2026-12-17T18:00:00Z'))).toBe('2026-12-17');
+  });
+
+  test('a counted pack is remembered as the server would answer a second scan', () => {
+    const known = rememberAnswers(new Map(), [
+      { key: '48213907', status: 'counted', pack, moved_from: null, scanned_at: '2026-12-18 05:56:48', scanned_by: 'Rahul' },
+    ], 'Panchal 1st Floor', DAY);
+    expect(knownAnswer(known, '48213907', DAY)).toEqual({
+      key: '48213907', status: 'already_counted', pack, counted_on: 'Panchal 1st Floor',
+      scanned_at: '2026-12-18 05:56:48', scanned_by: 'Rahul',
+    });
+  });
+
+  test('already_counted and unknown answers are kept as they came', () => {
+    const repeat = { key: '11111111', status: 'already_counted', pack, counted_on: 'Swastik 1st Floor', scanned_at: 'x', scanned_by: 'Leela' };
+    const unknown = { key: '22222222', status: 'unknown' };
+    const known = rememberAnswers(new Map(), [repeat, unknown], 'Panchal 1st Floor', DAY);
+    expect(knownAnswer(known, '11111111', DAY)).toBe(repeat);
+    expect(knownAnswer(known, '22222222', DAY)).toBe(unknown);
+  });
+
+  test('returns a new Map and leaves the given one alone', () => {
+    const before = new Map();
+    const after = rememberAnswers(before, [{ key: '33333333', status: 'unknown' }], 'F', DAY);
+    expect(before.size).toBe(0);
+    expect(after.size).toBe(1);
+  });
+
+  test('another day, or a key never answered, is not known', () => {
+    const known = rememberAnswers(new Map(), [{ key: '33333333', status: 'unknown' }], 'F', DAY);
+    expect(knownAnswer(known, '33333333', '2026-12-19')).toBeNull();
+    expect(knownAnswer(known, '44444444', DAY)).toBeNull();
+    expect(knownAnswer(known, 33333333, DAY)).not.toBeNull(); // numbers match their string
   });
 });

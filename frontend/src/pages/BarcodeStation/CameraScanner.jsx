@@ -24,8 +24,11 @@ import { cameraErrorMessage, preferredBackCamera, visibleCrop } from './stationH
 // pure-JS @zxing/browser fallback could stop for good with no error shown.)
 //
 // Every read is checked with keyError, and the same key is ignored for 2 s, so
-// a sticker held in view is sent once, not thirty times. Reads go to onKey --
-// the same queue and result card the gun uses. The top-left line names the
+// a sticker held in view is sent once, not thirty times. Reads go to
+// onKey(key, 'camera') -- the same queue and result card the gun uses. The
+// built-in reader reports EVERY sticker in the frame, so a scanned one left in
+// view keeps coming back after those 2 s: the panel answers it from memory,
+// shows it once and then ignores it for a while, and never re-sends it. The top-left line names the
 // reader, the resolution and the lens, for when someone reports a problem.
 //
 // The site's Permissions-Policy allows the camera on /barcode-station only, and
@@ -73,7 +76,7 @@ export default function CameraScanner({ onKey, onClose }) {
       const now = Date.now();
       if (now - (recent.get(key) || 0) < REPEAT_MS) return;
       recent.set(key, now);
-      onKeyRef.current(key);
+      onKeyRef.current(key, 'camera');
     };
 
     const stopStream = () => {
