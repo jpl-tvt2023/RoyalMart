@@ -26,6 +26,13 @@ import JourneyModal from './JourneyModal';
 import ChallanModal from './ChallanModal';
 import WriteOffModal from './WriteOffModal';
 import RemoveChallanModal from './RemoveChallanModal';
+import BillFilesCell from '../../components/bills/BillFilesCell';
+
+// The bills dialog's title for a lot: a receipt by its Incoming No (the
+// vendor's bill), a challan by its number and party (the job-work bill).
+const billsTitle = (r) => (r.src === 'receipt'
+  ? `Bills · receipt ${`${r.incoming_prefix || ''}${r.incoming_no || ''}` || `#${r.id}`} · ${r.item_name}${r.variant ? ` — ${r.variant}` : ''}`
+  : `Bills · challan ${r.challan_no || `#${r.id}`}${r.challan_line_no > 1 ? ` line ${r.challan_line_no}` : ''} · ${r.party_name || ''}`);
 
 const inputCls = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30 focus:border-[#c1121f]';
 // Density scales with the viewport, matching OutboundPODetail: tight enough for
@@ -331,9 +338,21 @@ function lineQty(c, parentUnit) {
 // before its parts.
 function OutgoingRows({ lot, columnCount, onEdit, onRemove }) {
   const unit = lot.balance_unit;
-  const rowActions = (c) => (
+  const rowActions = (c, siblings = []) => (
     <td className={tdCls}>
       <div className="flex items-center gap-1">
+        {/* The party's job-work bill on this challan line. A new bill starts
+            ticked to cover the challan's other lines too. */}
+        {!c.is_write_off && (
+          <BillFilesCell
+            src="entry"
+            id={c.id}
+            poId={c.po_id}
+            count={c.bill_file_count}
+            title={billsTitle(c)}
+            also={siblings.filter((s) => s.id !== c.id).map((s) => ({ src: 'entry', id: s.id }))}
+          />
+        )}
         {/* Correct a challan line in place. Gated the same way withdrawing is:
             once material has moved on from it, or it has been closed, changing
             what it says would leave the chain describing something that did
@@ -458,7 +477,7 @@ function OutgoingRows({ lot, columnCount, onEdit, onRemove }) {
                 {lineBody(c)}
               </div>
             </td>
-            {rowActions(c)}
+            {rowActions(c, g.lines)}
           </tr>
         ))}
       </Fragment>
@@ -509,6 +528,7 @@ const EXPORT_COLUMNS = [
   { key: 'incoming_no', header: 'Incoming No' },
   { key: 'warehouse_incoming_no', header: 'Warehouse Inc No' },
   { key: 'checked_by_name', header: 'Checked By' },
+  { key: 'bill_file_count', header: 'Bills' },
   { key: 'updated_by_name', header: 'Updated By' },
   { key: 'updated_at', header: 'Updated At' },
 ];
@@ -727,6 +747,12 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
     showsChecker && {
       key: 'checker', header: 'Checked By',
       cell: r => <span className="text-gray-600 whitespace-nowrap">{r.checked_by_name || <span className="text-gray-300">—</span>}</span>,
+    },
+    {
+      // The lot's bill -- the vendor's on a receipt, the job-work bill on a
+      // challan that brought it here -- as a file or a photo, kept in ROMS.
+      key: 'bills', header: 'Bills',
+      cell: r => <BillFilesCell src={r.src} id={r.id} poId={r.po_id} count={r.bill_file_count} title={billsTitle(r)} />,
     },
   ].filter(Boolean);
 

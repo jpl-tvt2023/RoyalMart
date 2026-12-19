@@ -27,11 +27,19 @@ const FILTERABLE_STATUSES = [...VALID_STATUSES, 'Deleted'];
 // frontend/src/pages/OutboundPOs/OutboundPOList.jsx, keep the two in step.
 const NONE_SELECTED = '__none_selected__';
 
-// Incoming No is free text (the warehouse gate register uses ids like IN-4521),
-// capped only so a paste accident cannot land an essay in the column. Twin
-// constant in frontend/src/pages/OutboundPOs/OutboundPODetail.jsx, keep the two
-// in step -- the client mirrors this rule to spare a round trip.
+// Incoming No is the gate register's NUMBER, digits only (the user,
+// 2026-12-19). The code that prints before it (PNL, PRC...) comes from the
+// stage and is never typed. Free text let one gate entry be keyed several ways
+// (349, PNL349, 349 (MKC-12)), and RAMS, which lists a delivery's lines by it,
+// then saw several deliveries. An older value that isn't a number stays as it
+// is and raises non_numeric_incoming_no until someone corrects it; any save
+// that sends it must send a number. The length cap is kept against a paste
+// accident. Twins of INCOMING_NO_MAX and INCOMING_NO_RE in
+// frontend/src/pages/OutboundPOs/receiptFields.js, keep them in step -- the
+// client mirrors this rule to spare a round trip.
 const INCOMING_NO_MAX = 50;
+const INCOMING_NO_RE = /^\d+$/;
+const INCOMING_NO_NOT_NUMBER = 'Incoming No must be a number (digits only)';
 
 // A receipt's Note is a paragraph, not a handle -- room for a sentence or three
 // about the delivery, capped only against a paste accident. Twin constant in
@@ -508,13 +516,14 @@ async function validateReceiptFields(body, { requireAll, line, kind = null }) {
     if (blankText(body?.bill_no)) return 'Bill No is required';
   }
 
-  // Free text, but stored trimmed-or-NULL like bill_no, so a whitespace-only
+  // Digits only, stored trimmed-or-NULL like bill_no, so a whitespace-only
   // value must be rejected rather than silently becoming NULL — which would
   // raise missing_incoming_no on a receipt the user believes they filled in.
   if (present('incoming_no') && !blank(body?.incoming_no)) {
     const s = String(body.incoming_no).trim();
     if (!s) return 'Incoming No cannot be blank';
     if (s.length > INCOMING_NO_MAX) return `Incoming No must be ${INCOMING_NO_MAX} characters or less`;
+    if (!INCOMING_NO_RE.test(s)) return INCOMING_NO_NOT_NUMBER;
   }
 
   // Everything below is new to the Stitching work and deliberately appended
@@ -804,7 +813,10 @@ async function fetchLines(poIds, { withReceipts = false, includeDeleted = false,
                    -- page uses it to explain why delete/edit is refused, rather
                    -- than only surfacing the error after a round trip.
                    (SELECT COUNT(*) FROM stitching_entries se
-                     WHERE se.parent_receipt_id = r.id AND se.deleted_at IS NULL) AS stitching_children
+                     WHERE se.parent_receipt_id = r.id AND se.deleted_at IS NULL) AS stitching_children,
+                   -- Bills attached to the receipt (110), on the PO or the Stitching page.
+                   (SELECT COUNT(*) FROM outbound_bill_files bf
+                     WHERE bf.src = 'receipt' AND bf.ref_id = r.id AND bf.deleted_at IS NULL) AS bill_file_count
             FROM outbound_po_line_receipts r
             LEFT JOIN users cb ON cb.id = r.created_by
             LEFT JOIN users ub ON ub.id = r.updated_by

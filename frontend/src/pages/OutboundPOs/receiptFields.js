@@ -12,9 +12,12 @@ import {
   warehouseTabKey, warehouseIdOfTab,
 } from '../../utils/stitching';
 
-// Twin of INCOMING_NO_MAX in backend/src/controllers/outboundPOs.controller.js,
-// keep the two in step.
+// Twins of INCOMING_NO_MAX and INCOMING_NO_RE in
+// backend/src/controllers/outboundPOs.controller.js, keep them in step. The
+// Incoming No is the gate register's number, digits only (2026-12-19): the code
+// before it follows from the stage and is never typed.
 export const INCOMING_NO_MAX = 50;
+export const INCOMING_NO_RE = /^\d+$/;
 
 // A receipt's Note is a paragraph, capped only against a paste accident. Twin of
 // NOTE_MAX in backend/src/controllers/outboundPOs.controller.js, keep in step.
@@ -229,6 +232,7 @@ export function receiptFieldError(v, { requireBillNo = true, requireChecker = tr
     const s = String(v.incoming_no).trim();
     if (!s) return 'Incoming No cannot be blank';
     if (s.length > INCOMING_NO_MAX) return `Incoming No must be ${INCOMING_NO_MAX} characters or less`;
+    if (!INCOMING_NO_RE.test(s)) return 'Incoming No must be a number (digits only)';
   }
   // Appended after the existing rules, matching the server's ordering.
   const procErr = moneyError(v.process_rate, 'Process Rate');

@@ -5,6 +5,8 @@ const { db } = require('./helpers/db');
 let token;
 let uidCounter = 0;
 const uid = () => `${Date.now()}-${uidCounter++}`;
+// A unique Incoming No: the gate register's number is digits only (2026-12-19).
+const gateNo = () => `${Date.now()}${uidCounter++}`;
 
 const authed = (req) => req.set('Authorization', `Bearer ${token}`);
 
@@ -359,7 +361,7 @@ describe('Goes through Stitching', () => {
     const lineId = detail.body.lines[0].id;
     const receipt = await authed(request(app).post(`/api/outbound-pos/${po.body.id}/lines/${lineId}/receipts`)).send({
       received_qty: 10, received_rate: 10, bill_no: `B-${uid()}`,
-      incoming_no: `IN-${uid()}`, incoming_stage: 'Stitching',
+      incoming_no: gateNo(), incoming_stage: 'Stitching',
     });
     expect(receipt.status).toBe(201);
     return created.body;

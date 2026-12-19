@@ -16,7 +16,7 @@ const pieces = { qty: 1000, received: 0, short: 0, goes_to_stitching: 1, unit_me
 // The minimum a receipt needs before the fabric rules are the thing failing.
 const valid = {
   received_qty: 10, unit_metric: 'taga', received_rate: 10, bill_no: 'B-1',
-  incoming_no: 'IN-1', incoming_stage: 'Processing', qty_in_metres: 400,
+  incoming_no: '1', incoming_stage: 'Processing', qty_in_metres: 400,
 };
 
 describe('isStitchingLine', () => {
@@ -283,12 +283,25 @@ describe('receiptFieldError', () => {
     expect(receiptFieldError({ ...valid, unit_metric: 'mtr', qty_in_metres: '' }, { line: fabric })).toBeNull();
   });
 
+  // The gate register's number, digits only (2026-12-19): the stage code before
+  // it is never typed. Leading zeros and surrounding spaces are fine.
+  test('the Incoming No is digits only, on fabric and on packaging alike', () => {
+    for (const ok of ['0077', '349', ' 349 ']) {
+      expect(receiptFieldError({ ...valid, incoming_no: ok }, { line: fabric })).toBeNull();
+    }
+    for (const bad of ['IN-1', 'PNL349', '01/july', '151 (MKC-12)', '3.5', '-1']) {
+      expect(receiptFieldError({ ...valid, incoming_no: bad }, { line: fabric })).toBe('Incoming No must be a number (digits only)');
+    }
+    expect(receiptFieldError({ ...valid, incoming_no: 'IN-1', incoming_stage: '', qty_in_metres: '', warehouse_id: '1' }, { line: packaging }))
+      .toBe('Incoming No must be a number (digits only)');
+  });
+
   test('a sale takes no incoming number, and needs our bill and a checker', () => {
     const sale = {
       ...valid, incoming_stage: 'Third Party', incoming_no: '', fresh_dozens: '5',
       second_dozens: '0', third_dozens: '0', outbound_bill_no: '', checked_by: '',
     };
-    expect(receiptFieldError({ ...sale, incoming_no: 'IN-1' }, { line: fabric }))
+    expect(receiptFieldError({ ...sale, incoming_no: '1' }, { line: fabric }))
       .toBe('Third Party takes no Incoming No — nothing arrives there');
     expect(receiptFieldError(sale, { line: fabric }))
       .toBe('Outbound Bill No is required when sending to a third party');
