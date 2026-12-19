@@ -4,6 +4,8 @@ import { Save, ArrowLeft, Download, Trash2, Plus } from 'lucide-react';
 import toast from 'react-hot-toast';
 import * as XLSX from 'xlsx';
 import AppShell from '../../components/layout/AppShell';
+import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import Button from '../../components/ui/Button';
 import { getPO, updatePO } from '../../api/marketplacePO.api';
 import { listCities } from '../../api/cities.api';
@@ -22,6 +24,7 @@ const LINE_COLUMNS = [
 ];
 
 export default function PurchaseOrderDetail() {
+  const canEdit = useRBAC().canEditPage(PAGE.PURCHASE_ORDERS);
   const { poId } = useParams();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
@@ -133,7 +136,7 @@ export default function PurchaseOrderDetail() {
         {form && (
           <div className="flex items-center gap-2">
             <Button variant="outline" onClick={downloadXLSX}><Download size={16} />Download XLSX</Button>
-            <Button onClick={handleSave} loading={saving}><Save size={16} />Save Changes</Button>
+            {canEdit && <Button onClick={handleSave} loading={saving}><Save size={16} />Save Changes</Button>}
           </div>
         )}
       </div>
@@ -179,7 +182,7 @@ export default function PurchaseOrderDetail() {
                 Line Items ({lines.length})
                 <span className="ml-2 text-gray-500 font-normal">· Total Quantity {totalQty}</span>
               </h3>
-              <Button type="button" variant="ghost" onClick={addLine}><Plus size={14} />Add Line</Button>
+              {canEdit && <Button type="button" variant="ghost" onClick={addLine}><Plus size={14} />Add Line</Button>}
             </div>
             <div className="overflow-x-auto bg-white border border-gray-200 rounded-lg">
               <table className="w-full text-sm">

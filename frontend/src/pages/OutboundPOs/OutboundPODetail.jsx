@@ -4,6 +4,8 @@ import { ArrowLeft, Plus, Trash2, RotateCcw, Save, Download, Pencil, AlertTriang
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 import AppShell from '../../components/layout/AppShell';
+import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import Button from '../../components/ui/Button';
 import Badge from '../../components/ui/Badge';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
@@ -50,6 +52,8 @@ function deriveStatus(activeLines) {
 }
 
 export default function OutboundPODetail() {
+  // Without edit on Outbound POs (111) the page is read-only, as a deleted PO is.
+  const canEdit = useRBAC().canEditPage(PAGE.OUTBOUND_POS);
   const { id } = useParams();
   const isNew = !id;
   const navigate = useNavigate();
@@ -192,7 +196,7 @@ export default function OutboundPODetail() {
 
   const pendingOf = (l) => Math.max(0, Number(l.qty) - Number(l.received || 0) - Number(l.short || 0));
   const liveStatus = isNew ? 'Open' : (po.status === 'Deleted' ? 'Deleted' : deriveStatus(activeLines));
-  const readOnly = po.status === 'Deleted';
+  const readOnly = po.status === 'Deleted' || !canEdit;
 
   // The metrics a line may be switched between: whatever the Outbound Product
   // List publishes for its article, plus the line's own stored value when that

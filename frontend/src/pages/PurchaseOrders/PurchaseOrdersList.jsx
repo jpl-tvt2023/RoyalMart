@@ -3,6 +3,8 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Plus, Pencil, Trash2, RotateCcw, FileText, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
 import toast from 'react-hot-toast';
 import AppShell from '../../components/layout/AppShell';
+import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import Button from '../../components/ui/Button';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import Badge from '../../components/ui/Badge';
@@ -91,6 +93,7 @@ export default function PurchaseOrdersList() {
   const [page, setPage] = useSessionState('purchaseOrders.page', 1);
   const [pageSize, setPageSize] = useState(() => loadPersistedPageSize('purchaseOrders', 25));
   const [confirmDelete, setConfirmDelete] = useState(null);
+  const canEdit = useRBAC().canEditPage(PAGE.PURCHASE_ORDERS);
   const [deleting, setDeleting] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState(null);
   const [restoring, setRestoring] = useState(false);
@@ -203,7 +206,7 @@ export default function PurchaseOrdersList() {
           <h1 className="text-2xl font-bold text-[#003049]">Purchase Orders</h1>
           <p className="text-gray-500 text-sm">{total} purchase order{total !== 1 ? 's' : ''}</p>
         </div>
-        <Button onClick={() => navigate('/purchase-orders/new')}><Plus size={16} />Add PO</Button>
+        {canEdit && <Button onClick={() => navigate('/purchase-orders/new')}><Plus size={16} />Add PO</Button>}
       </div>
 
       <div className="bg-white border border-gray-200 rounded-xl p-4 mb-4">
@@ -314,11 +317,11 @@ export default function PurchaseOrdersList() {
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-1">
                       <Link to={`/purchase-orders/${po.po_id}`} title="View/Edit" className="p-1.5 rounded hover:bg-blue-50 text-blue-500"><Pencil size={14} /></Link>
-                      {po.status === 'Deleted' ? (
+                      {canEdit && (po.status === 'Deleted' ? (
                         <button onClick={() => setConfirmRestore(po)} title="Restore" className="p-1.5 rounded hover:bg-green-50 text-green-600"><RotateCcw size={14} /></button>
                       ) : (
                         <button onClick={() => setConfirmDelete(po)} title="Delete" className="p-1.5 rounded hover:bg-red-50 text-red-500"><Trash2 size={14} /></button>
-                      )}
+                      ))}
                     </div>
                   </td>
                 </tr>
