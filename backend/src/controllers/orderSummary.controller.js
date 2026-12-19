@@ -15,9 +15,30 @@ const ORDER_SUMMARY_FIELDS = [
 // Box is only tracked for the Now/Minutes quick-commerce vendors. Keep this
 // list in sync with BOX_VENDORS in frontend OrderSummaryList.jsx.
 const BOX_VENDORS = ['Now', 'Minutes'];
-const { buildPagination, buildOrderBy } = require('./marketplacePO.controller');
+const { buildPagination, buildOrderBy, PICKUP_DATE_VENDORS } = require('./marketplacePO.controller');
 
 const VALID_STATUSES = ['Open', 'Closed'];
+
+// The GRN page's "All" vendor tab: every active vendor, the same set its
+// per-vendor tabs show.
+const ALL_VENDORS = 'All';
+const ACTIVE_VENDOR_SQL = 'p.vendor IN (SELECT name FROM vendors WHERE is_active = 1)';
+
+// GRN statuses that are done with: the expiry card and its filter skip these.
+const GRN_CLOSED_STATUSES = ['Returned to Vendor', 'Delivered - GRN Received'];
+
+// Expiry-date window (expiry_from / expiry_to, YYYY-MM-DD). Only the PO's
+// expiry date counts: pickup-date vendors (Amazon, Flipkart) are left out.
+function addExpiryFilter(query, conditions, args) {
+  const { expiry_from, expiry_to } = query;
+  const from = isValidDateString(expiry_from) ? expiry_from : null;
+  const to   = isValidDateString(expiry_to) ? expiry_to : null;
+  if (!from && !to) return;
+  if (from) { conditions.push('p.po_expiry_date >= ?'); args.push(from); }
+  if (to)   { conditions.push('p.po_expiry_date <= ?'); args.push(to); }
+  conditions.push(`p.vendor NOT IN (${PICKUP_DATE_VENDORS.map(() => '?').join(', ')})`);
+  args.push(...PICKUP_DATE_VENDORS);
+}
 
 const COMPUTED_GRN_STATUS_SQL =
   "COALESCE(p.grn_status, CASE WHEN p.status = 'Closed' THEN 'Pending' ELSE 'Yet to Dispatch' END)";
@@ -81,7 +102,8 @@ async function list(req, res, next) {
     const conditions = [];
     const args = [];
     if (po_id) { conditions.push('p.po_id LIKE ?'); args.push(`%${po_id}%`); }
-    if (vendor) { conditions.push('p.vendor = ?'); args.push(vendor); }
+    if (vendor === ALL_VENDORS) conditions.push(ACTIVE_VENDOR_SQL);
+    else if (vendor) { conditions.push('p.vendor = ?'); args.push(vendor); }
     if (vendor_po_id) { conditions.push('p.vendor_po_id LIKE ?'); args.push(`%${vendor_po_id}%`); }
     if (city) { conditions.push('p.city = ?'); args.push(city); }
     if (po_date_from) { conditions.push('p.po_date >= ?'); args.push(po_date_from); }
@@ -126,6 +148,7 @@ async function list(req, res, next) {
     }
     if (appointment_date_from) { conditions.push('p.appointment_date >= ?'); args.push(appointment_date_from); }
     if (appointment_date_to)   { conditions.push('p.appointment_date <= ?'); args.push(appointment_date_to); }
+    addExpiryFilter(req.query, conditions, args);
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
 
     const orderBy = buildOrderBy(req.query, SORT_COLUMNS);
@@ -756,6 +779,7 @@ async function countsByVendor(req, res, next) {
     }
     if (appointment_date_from) { conditions.push('p.appointment_date >= ?'); args.push(appointment_date_from); }
     if (appointment_date_to)   { conditions.push('p.appointment_date <= ?'); args.push(appointment_date_to); }
+    addExpiryFilter(req.query, conditions, args);
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
 
     const { rows } = await db.execute({
@@ -876,6 +900,29 @@ async function grnAppointmentCounts(req, res, next) {
   } catch (err) { next(err); }
 }
 
+// The GRN page's expiry card: POs across all active vendors whose expiry date
+// falls in [from, to] and whose GRN is still open (not returned to vendor, not
+// GRN received). PO status (Open/Closed) does not matter. The client sends
+// its own today and today+7, so the window matches the user's calendar.
+async function grnExpiryCount(req, res, next) {
+  try {
+    const { from, to } = req.query;
+    if (!isValidDateString(from) || !isValidDateString(to)) {
+      return res.status(400).json({ message: 'from and to are required (YYYY-MM-DD)' });
+    }
+    const conditions = ["p.status <> 'Deleted'", ACTIVE_VENDOR_SQL];
+    const args = [];
+    addExpiryFilter({ expiry_from: from, expiry_to: to }, conditions, args);
+    conditions.push(`${COMPUTED_GRN_STATUS_SQL} NOT IN (${GRN_CLOSED_STATUSES.map(() => '?').join(', ')})`);
+    args.push(...GRN_CLOSED_STATUSES);
+    const { rows } = await db.execute({
+      sql: `SELECT COUNT(*) AS count FROM marketplace_pos p WHERE ${conditions.join(' AND ')}`,
+      args,
+    });
+    res.json({ count: Number(rows[0]?.count) || 0 });
+  } catch (err) { next(err); }
+}
+
 // Assignable POC roster for the Office/Warehouse POC dropdowns. Returns only
 // users tagged Office_POC/Warehouse_POC (id, name, roles) and is open to all
 // roles — unlike the Admin-only GET /users — so Employees can assign POCs.
@@ -898,4 +945,4 @@ async function pocUsers(req, res, next) {
   } catch (err) { next(err); }
 }
 
-module.exports = { list, updateOne, bulkUpdate, countsByVendor, countsByPoc, grnAppointments, grnAppointmentCounts, pocUsers };
+module.exports = { list, updateOne, bulkUpdate, countsByVendor, countsByPoc, grnAppointments, grnAppointmentCounts, grnExpiryCount, pocUsers };

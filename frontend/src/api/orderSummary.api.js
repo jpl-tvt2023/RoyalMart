@@ -35,6 +35,12 @@ export async function getGrnAppointmentCounts(vendor, from, to) {
   return data;
 }
 
+// GRN expiry card: open GRNs, all vendors, expiring in [from, to].
+export async function getGrnExpiryCount(from, to) {
+  const { data } = await api.get('/order-summary/grn-expiry-count', { params: { from, to } });
+  return data;
+}
+
 // Assignable POC users (Office_POC/Warehouse_POC tagged), available to all roles —
 // used to populate the Office/Warehouse POC dropdowns.
 export async function getPocUsers() {
