@@ -18,10 +18,22 @@ const ACTIVE_RING = {
   yellow:  'ring-yellow-300',
 };
 
-export default function StatCard({ to, onClick, active = false, label, value, icon: Icon, color, title }) {
+// size="compact": one row, the same box as a md <Button> (border, px-4 py-2,
+// text-sm, rounded-lg), to sit in a page header beside buttons.
+export default function StatCard({ to, onClick, active = false, label, value, icon: Icon, color, title, size }) {
   const tone = COLORS[color] ? color : 'navy';
-  const cls = `rounded-xl border p-3 flex items-center gap-3 text-left transition-shadow hover:shadow-sm ${COLORS[tone]} ${active ? `ring-2 ring-offset-1 ${ACTIVE_RING[tone]}` : ''}`;
-  const body = (
+  const compact = size === 'compact';
+  const shape = compact
+    ? 'rounded-lg border px-4 py-2 text-sm inline-flex items-center gap-2 whitespace-nowrap'
+    : 'rounded-xl border p-3 flex items-center gap-3';
+  const cls = `${shape} text-left transition-shadow hover:shadow-sm ${COLORS[tone]} ${active ? `ring-2 ring-offset-1 ${ACTIVE_RING[tone]}` : ''}`;
+  const body = compact ? (
+    <>
+      <Icon size={16} className="shrink-0" />
+      <span className="font-bold">{value}</span>
+      <span className="font-medium">{label}</span>
+    </>
+  ) : (
     <>
       <div className="p-1.5 rounded-lg bg-white/70 shadow-sm shrink-0">
         <Icon size={16} />
