@@ -86,6 +86,7 @@ describe('the catalog (mirrored in frontend utils/permissions.js)', () => {
       ['outbound_pos', 'Outbound', 'view/edit'],
       ['stitching', 'Outbound', 'view/edit'],
       ['stock', 'Stocks', 'view'],
+      ['stock_value', 'Stocks', 'view'],
       ['products', 'Configurations', 'view/edit'],
       ['masters', 'Configurations', 'view/edit'],
       ['packaging', 'Configurations', 'view/edit'],
@@ -108,10 +109,12 @@ describe('the catalog (mirrored in frontend utils/permissions.js)', () => {
 });
 
 describe('the seed is the access before 111', () => {
-  test('Employee holds the top level of every page but Purchase Config, the tags nothing', async () => {
+  // Stock Value (2026-12-20) was Admin/Owner only before, so nobody holds it
+  // until an Admin ticks it.
+  test('Employee holds the top level of every page but Purchase Config and Stock Value, the tags nothing', async () => {
     const { rows } = await db.execute('SELECT role, page, level FROM role_permissions ORDER BY role, page');
     const employee = Object.fromEntries(rows.filter((r) => r.role === 'Employee').map((r) => [r.page, r.level]));
-    const expected = Object.fromEntries(PAGES.filter((p) => p.key !== 'purchase_config')
+    const expected = Object.fromEntries(PAGES.filter((p) => !['purchase_config', 'stock_value'].includes(p.key))
       .map((p) => [p.key, p.levels[p.levels.length - 1]]));
     expect(employee).toEqual(expected);
     expect(rows.filter((r) => ['Office_POC', 'Warehouse_POC', 'Purchase_Head'].includes(r.role))).toEqual([]);
@@ -131,6 +134,7 @@ describe('the seed is the access before 111', () => {
     expect(me.body.isAdmin).toBe(false);
     expect(me.body.pages).toMatchObject({ order_summary: 'edit', stock: 'view', lead_time: 'view' });
     expect(me.body.pages.purchase_config).toBeUndefined();
+    expect(me.body.pages.stock_value).toBeUndefined();
 
     const poId = await openPo();
     expect((await as(emp.token)(request(app).patch(`/api/order-summary/${poId}`)).send({ bill_no: `B${uid()}`, bill_date: '2026-12-02' })).status).toBe(200);

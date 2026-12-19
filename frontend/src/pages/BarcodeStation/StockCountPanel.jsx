@@ -43,8 +43,7 @@ import { formatDate, formatDateTime, formatTimestamp } from '../../utils/formatt
 // day is rejected (grey card, naming the floor it was counted on), on any
 // floor. The card says counted (and where it moved from, when the pack was
 // last on another floor) / already scanned today / not our sticker -- nothing
-// is flagged. It never says a pack had been Out: missed scans are the
-// scanner's mistakes, for Admin/Owner only.
+// is flagged. It never says a pack had been Out.
 
 const FLOOR_KEY = 'roms:barcodeStation:countFloor';
 const RETRY_MS = 3000;

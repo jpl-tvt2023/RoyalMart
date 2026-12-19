@@ -11,7 +11,7 @@ const db = require('../config/db');
 //
 // Admin and Owner (roles.kind = 'admin') hold every page at edit, always, and
 // are the only ones who reach the LOCKED rows -- Users, Roles & permissions,
-// Stock Rates and the Admin tabs on Stock -- which are not in the catalog, so
+// Stock Rates and the rupees on Stock Value -- which are not in the catalog, so
 // no role can be given the power to promote itself and rupees stay with them.
 
 const LEVELS = ['view', 'edit'];
@@ -31,7 +31,8 @@ const PAGES = [
   { key: 'procurement', group: 'Outbound', label: 'Procurement Status', path: '/procurement', levels: ['view', 'edit'], description: 'What to order, and marking it ordered' },
   { key: 'outbound_pos', group: 'Outbound', label: 'Outbound Purchase Orders', path: '/outbound/purchase-orders', levels: ['view', 'edit'], description: 'POs to our suppliers, their lines, receipts and bills' },
   { key: 'stitching', group: 'Outbound', label: 'Stitching', path: '/outbound/stitching', levels: ['view', 'edit'], description: 'Lots at each stage: challans, close, reopen, write-off and bills' },
-  { key: 'stock', group: 'Stocks', label: 'Current Stock', path: '/stock', levels: ['view'], description: 'Stickered stock and the daily counts (the rupee and Admin tabs stay with Admin and Owner)' },
+  { key: 'stock', group: 'Stocks', label: 'Current Stock', path: '/stock', levels: ['view'], description: 'Stickered stock today, per article and floor' },
+  { key: 'stock_value', group: 'Stocks', label: 'Stock Value', path: '/stock', levels: ['view'], description: 'Packs per warehouse and article, live or on any past count day — no rupees (those stay with Admin and Owner)' },
   { key: 'products', group: 'Configurations', label: 'SKU Products', path: '/products', levels: ['view', 'edit'], description: 'SKUs, raw products and vendor codes' },
   { key: 'masters', group: 'Configurations', label: 'Cities, Vendors & Masters', path: '/configurations', levels: ['view', 'edit'], description: 'Cities, marketplace vendors, couriers and categories' },
   { key: 'packaging', group: 'Configurations', label: 'Packaging Items', path: '/packaging-items', levels: ['view', 'edit'], description: 'The onboarded packaging and raw-material articles' },
@@ -44,7 +45,7 @@ const LOCKED_ROWS = [
   { key: 'users', group: 'Admin', label: 'User Management' },
   { key: 'roles', group: 'Admin', label: 'Roles & permissions' },
   { key: 'stock_rates', group: 'Stocks', label: 'Stock Rates' },
-  { key: 'stock_admin', group: 'Stocks', label: 'Stock value, Missed scans, Cross-check' },
+  { key: 'stock_rupees', group: 'Stocks', label: 'Rupees on Stock Value (rates, values, totals)' },
   { key: 'barcode_station_settings', group: 'Admin', label: 'Barcode Station settings (PIN)' },
 ];
 

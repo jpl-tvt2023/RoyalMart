@@ -1,11 +1,9 @@
 const db = require('../config/db');
 const { logAction } = require('../services/auditLog.service');
-const { excludedItemNameSql } = require('../services/packagingExclusions');
 const { isValidDateString } = require('../utils/dateValidation');
-const { normOperator, operatorError, keyError, scanFieldsError } = require('../services/barcodeStation.service');
+const { normOperator, operatorError, scanFieldsError } = require('../services/barcodeStation.service');
 const {
-  STATUS, IST_DATE, IST_TODAY,
-  STATE_CTES, MISSED_CTES, COUNT_TOTALS_SELECT, EXPECTED_USE_SQL, UNLINKED_LINES_SQL,
+  STATUS, IST_DATE, IST_TODAY, STATE_CTES, HELD_ON_DAY_CTES,
 } = require('../services/stockCount.service');
 const { RATE_IN_FORCE } = require('../services/stockRates.service');
 
@@ -20,18 +18,17 @@ const { RATE_IN_FORCE } = require('../services/stockRates.service');
 //                           stationAuth): today's progress, and sending scans.
 //                           The person at the PC is the typed `operator`, the
 //                           audit user the barcode-station system user.
-//   /api/stock/...          the portal (stockReports.routes.js, auth): stock and
-//                           each day's results for everyone logged in, missed
-//                           scans, the cross-check and sticker keys for
-//                           Admin/Owner.
+//   /api/stock/...          the portal (stockReports.routes.js, auth): Current
+//                           stock for the Current Stock page, the Stock value
+//                           tab for the Stock Value page (rupees for
+//                           Admin/Owner only), sticker keys for Admin/Owner.
 //
-// The status rules -- In Stock, Out, Not yet counted, missed -- live in SQL in
-// stockCount.service.js. Nothing here stores a status.
+// The status rules -- In Stock, Out, Not yet counted, held on a past day --
+// live in SQL in stockCount.service.js. Nothing here stores a status.
 //
 // WHAT THE STATION NEVER LEARNS: whether a pack was Out. A scan answers
 // counted / already counted / unknown key, plus the pack, the floor it moved
-// from (counted) or the floor it was already counted on today. Missed scans
-// are the scanner's mistakes, and only Admin/Owner see them.
+// from (counted) or the floor it was already counted on today.
 //
 // LOCATION COMES ONLY FROM SCANS (client, 2026-11-27). An entry has no floor
 // (106) and the sticker prints none, so a pack has NO location until its first
@@ -43,9 +40,6 @@ const { RATE_IN_FORCE } = require('../services/stockRates.service');
 // Scans are NOT audited one by one: the scan rows are the record (who, when,
 // which floor), and a row per scan would flood audit_logs. The day's first
 // scan, which creates its count, is.
-
-const COUNT_NOT_FOUND = 'Stock count not found';
-const TODAY_IN_PROGRESS = "Today's count is still in progress — Out shows after midnight";
 
 const parseId = (v) => (/^\d+$/.test(String(v)) ? Number(v) : null);
 const num = (v) => (v == null ? 0 : Number(v));
@@ -66,7 +60,6 @@ const envelope = (rows, total, pag) => ({
 });
 
 const ARTICLE_LABEL_SQL = (a) => `${a}.category || ' · ' || ${a}.item_name || CASE WHEN ${a}.variant <> '' THEN ' · ' || ${a}.variant ELSE '' END`;
-const articleLabel = (r) => `${r.category} · ${r.item_name}${r.variant ? ` · ${r.variant}` : ''}`;
 
 // One pack, named the way everyone may see it: batch # and label no, never the
 // key. `keyCol` is the SQL holding the label_key to join on.
@@ -103,25 +96,6 @@ const shapeCount = (r) => (r ? {
   started_by: r.started_by,
   started_at: r.started_at,
 } : null);
-
-// finished: the day is over (count_date before today, IST). Today's count has
-// no Out figure yet -- out_packs is null, not 0.
-const shapeTotals = (r) => ({
-  ...shapeCount(r),
-  seq: num(r.seq),
-  finished: !!num(r.finished),
-  found: num(r.found),
-  new_packs: num(r.new_packs),
-  out_packs: r.out_packs == null ? null : num(r.out_packs),
-});
-
-async function countTotals(id, client = db) {
-  const { rows } = await client.execute({
-    sql: `WITH ${STATE_CTES} SELECT * FROM (${COUNT_TOTALS_SELECT}) t WHERE t.id = ?`,
-    args: [id],
-  });
-  return rows.length ? shapeTotals(rows[0]) : null;
-}
 
 // Today in IST, as the database sees it -- one clock for every write and read.
 async function istToday(client = db) {
@@ -438,7 +412,7 @@ async function scan(req, res, next) {
 }
 
 // ===========================================================================
-// PORTAL -- everyone logged in (no keys, no missed scans)
+// PORTAL -- Current Stock and Stock Value pages (no keys)
 // ===========================================================================
 
 // The floor a pack counts on in the stock reports: where it was last seen.
@@ -529,214 +503,9 @@ async function summary(req, res, next) {
   } catch (err) { next(err); }
 }
 
-// GET /api/stock/counts -- one row per day, newest first, with its totals.
-// Today's row (finished: false) has found / new so far and no Out.
-async function listCounts(req, res, next) {
-  try {
-    const pag = buildPagination(req.query || {});
-    const [{ rows }, total, day] = await Promise.all([
-      db.execute(`WITH ${STATE_CTES} SELECT * FROM (${COUNT_TOTALS_SELECT}) t ORDER BY t.count_date DESC ${limitSql(pag)}`),
-      db.execute('SELECT COUNT(*) AS n FROM stock_counts'),
-      istToday(),
-    ]);
-    res.json({ ...envelope(rows.map(shapeTotals), num(total.rows[0].n), pag), today: day });
-  } catch (err) { next(err); }
-}
-
-async function loadCountOr404(id, res) {
-  if (id == null) { res.status(404).json({ message: COUNT_NOT_FOUND }); return null; }
-  const { rows } = await db.execute({
-    sql: `SELECT ${COUNT_COLS}, (count_date < ${IST_TODAY}) AS finished FROM stock_counts WHERE id = ?`,
-    args: [id],
-  });
-  if (!rows.length) { res.status(404).json({ message: COUNT_NOT_FOUND }); return null; }
-  return { ...shapeCount(rows[0]), finished: !!num(rows[0].finished) };
-}
-
-// GET /api/stock/counts/:id -- one day's totals (today's so far).
-async function getCount(req, res, next) {
-  try {
-    const count = await loadCountOr404(parseId(req.params.id), res);
-    if (!count) return;
-    res.json({ count: await countTotals(count.id) });
-  } catch (err) { next(err); }
-}
-
-// The packs behind one of a day's totals, each with the floor it was seen on.
-// `out`: last seen on the day before, never since -- finished days only.
-const PACK_LISTS = {
-  found: `SELECT s.label_key, s.floor_id AS seen_floor_id FROM stock_count_scans s WHERE s.count_id = (SELECT id FROM c)`,
-  new: `SELECT s.label_key, s.floor_id AS seen_floor_id
-          FROM stock_count_scans s JOIN ks ON ks.label_key = s.label_key
-         WHERE s.count_id = (SELECT id FROM c) AND ks.first_seq = (SELECT seq FROM c)`,
-  out: `SELECT st.label_key, st.seen_floor_id FROM kstate st WHERE st.last_seq = (SELECT seq FROM c) - 1`,
-};
-
-// GET /api/stock/counts/:id/packs?list=found|new|out
-async function countPacks(req, res, next) {
-  try {
-    const count = await loadCountOr404(parseId(req.params.id), res);
-    if (!count) return;
-    const list = String(req.query.list || 'out');
-    if (!PACK_LISTS[list]) return res.status(400).json({ message: 'list must be found, new or out' });
-    if (list === 'out' && !count.finished) return res.status(409).json({ message: TODAY_IN_PROGRESS });
-    const pag = buildPagination(req.query || {});
-    const ctes = `WITH ${STATE_CTES}, c AS (SELECT id, seq FROM days WHERE id = ?), sel AS (${PACK_LISTS[list]})`;
-    const [{ rows }, total] = await Promise.all([
-      db.execute({
-        sql: `${ctes}
-              SELECT ${PACK_COLS}, sel.seen_floor_id, xf.name AS seen_floor_name
-                FROM sel ${PACK_JOINS('sel.label_key')}
-                LEFT JOIN floors xf ON xf.id = sel.seen_floor_id
-               ORDER BY prm.category COLLATE NOCASE, prm.item_name COLLATE NOCASE, k.batch_id, k.label_no
-               ${limitSql(pag)}`,
-        args: [count.id],
-      }),
-      db.execute({ sql: `${ctes} SELECT COUNT(*) AS n FROM sel`, args: [count.id] }),
-    ]);
-    res.json(envelope(rows.map(shapePack), num(total.rows[0].n), pag));
-  } catch (err) { next(err); }
-}
-
 // ===========================================================================
-// PORTAL -- Admin/Owner only (stockReports.routes.js gates these)
+// PORTAL -- the Admin sticker list, and the Stock value tab
 // ===========================================================================
-
-// GET /api/stock/missed -- per finished day: found, missed, and who scanned.
-async function missedByCount(req, res, next) {
-  try {
-    const pag = buildPagination(req.query || {});
-    const [{ rows }, total, all] = await Promise.all([
-      db.execute(`WITH ${STATE_CTES}, ${MISSED_CTES},
-                    mc AS (SELECT count_id, COUNT(*) AS n FROM missed GROUP BY count_id),
-                    sc AS (SELECT count_id, COUNT(*) AS n, GROUP_CONCAT(DISTINCT scanned_by) AS operators
-                             FROM stock_count_scans GROUP BY count_id)
-                  SELECT cc.id, cc.seq, cc.count_date, cc.started_by, cc.started_at, sc.operators,
-                         COALESCE(sc.n, 0) AS found, COALESCE(mc.n, 0) AS missed
-                    FROM cc LEFT JOIN mc ON mc.count_id = cc.id LEFT JOIN sc ON sc.count_id = cc.id
-                   ORDER BY cc.count_date DESC ${limitSql(pag)}`),
-      db.execute(`SELECT COUNT(*) AS n FROM stock_counts WHERE count_date < ${IST_TODAY}`),
-      db.execute(`WITH ${STATE_CTES}, ${MISSED_CTES} SELECT COUNT(*) AS n FROM missed`),
-    ]);
-    const shaped = rows.map((r) => {
-      const found = num(r.found);
-      const missed = num(r.missed);
-      return {
-        ...shapeCount(r),
-        seq: num(r.seq),
-        operators: r.operators ? String(r.operators).split(',') : [],
-        found,
-        missed,
-        // Of the packs that were really there, the share he did not scan.
-        miss_rate: found + missed ? Math.round((missed / (found + missed)) * 1000) / 10 : 0,
-      };
-    });
-    res.json({ ...envelope(shaped, num(total.rows[0].n), pag), total_missed: num(all.rows[0].n) });
-  } catch (err) { next(err); }
-}
-
-// GET /api/stock/missed/:id -- the packs missed on one day, with keys and the
-// day each turned up again.
-async function missedPacks(req, res, next) {
-  try {
-    const count = await loadCountOr404(parseId(req.params.id), res);
-    if (!count) return;
-    const pag = buildPagination(req.query || {});
-    const ctes = `WITH ${STATE_CTES}, ${MISSED_CTES}, sel AS (SELECT * FROM missed WHERE count_id = ?)`;
-    const [{ rows }, total] = await Promise.all([
-      db.execute({
-        sql: `${ctes}
-              SELECT sel.label_key, sel.found_again_count_id, fa.count_date AS found_again_date, ${PACK_COLS}
-                FROM sel ${PACK_JOINS('sel.label_key')}
-                JOIN days fa ON fa.id = sel.found_again_count_id
-               ORDER BY prm.category COLLATE NOCASE, prm.item_name COLLATE NOCASE, k.batch_id, k.label_no
-               ${limitSql(pag)}`,
-        args: [count.id],
-      }),
-      db.execute({ sql: `${ctes} SELECT COUNT(*) AS n FROM sel`, args: [count.id] }),
-    ]);
-    res.json(envelope(rows.map((r) => ({
-      label_key: num(r.label_key),
-      found_again_count_id: num(r.found_again_count_id),
-      found_again_date: r.found_again_date,
-      ...shapePack(r),
-    })), num(total.rows[0].n), pag));
-  } catch (err) { next(err); }
-}
-
-// GET /api/stock/cross-check?from&to -- per labelled article: pieces that went
-// Out on finished days in the window, against what POs dispatched in the
-// window should have used. Default window: the last 7 days (IST). A count's
-// day is already an IST date, the same format as dispatch_date.
-async function crossCheck(req, res, next) {
-  try {
-    const q = req.query || {};
-    let { from, to } = q;
-    if (!to) to = await istToday();
-    if (!isValidDateString(to)) return res.status(400).json({ message: 'to must be a valid date (YYYY-MM-DD)' });
-    if (!from) from = (await db.execute({ sql: "SELECT date(?, '-6 days') AS d", args: [to] })).rows[0].d;
-    if (!isValidDateString(from)) return res.status(400).json({ message: 'from must be a valid date (YYYY-MM-DD)' });
-    if (from > to) return res.status(400).json({ message: 'from cannot be after to' });
-
-    const inWindow = 'c.count_date >= ? AND c.count_date <= ?';
-    const [articles, outs, expected, unlinked, counts] = await Promise.all([
-      // Every article with a sticker scanned at least once -- a sticker never
-      // scanned is in no figure. Corrugated and anything no SKU uses has no
-      // expected figure (packagingExclusions.js keeps corrugated out of demand).
-      db.execute(`SELECT prm.id, prm.category, prm.item_name, NULLIF(prm.variant, '') AS variant, prm.unit_metric,
-                         ((EXISTS (SELECT 1 FROM product_packaging_requirements r WHERE r.packaging_raw_material_id = prm.id)
-                           OR EXISTS (SELECT 1 FROM product_barcode_requirements r WHERE r.packaging_raw_material_id = prm.id))
-                          AND ${excludedItemNameSql('prm')}) AS has_usage
-                    FROM packaging_raw_materials prm
-                   WHERE EXISTS (SELECT 1 FROM label_batches b
-                                   JOIN label_keys k ON k.batch_id = b.id
-                                   JOIN stock_count_scans s ON s.label_key = k.label_key
-                                  WHERE b.article_id = prm.id)`),
-      db.execute({
-        sql: `WITH ${STATE_CTES}
-              SELECT st.article_id, COUNT(*) AS packs, SUM(st.pack_size) AS pcs
-                FROM kstate st JOIN cc c ON c.seq = st.last_seq + 1
-               WHERE ${inWindow}
-               GROUP BY st.article_id`,
-        args: [from, to],
-      }),
-      db.execute({ sql: EXPECTED_USE_SQL, args: [from, to] }),
-      db.execute({ sql: UNLINKED_LINES_SQL, args: [from, to] }),
-      db.execute({ sql: `SELECT COUNT(*) AS n FROM stock_counts c WHERE c.count_date < ${IST_TODAY} AND ${inWindow}`, args: [from, to] }),
-    ]);
-
-    const outBy = new Map(outs.rows.map((r) => [num(r.article_id), { packs: num(r.packs), pcs: num(r.pcs) }]));
-    const expBy = new Map(expected.rows.map((r) => [num(r.article_id), num(r.expected_pcs)]));
-    const rows = articles.rows.map((a) => {
-      const id = num(a.id);
-      const out = outBy.get(id) || { packs: 0, pcs: 0 };
-      const hasUsage = !!num(a.has_usage);
-      const exp = hasUsage ? (expBy.get(id) || 0) : null;
-      return {
-        article_id: id,
-        article: articleLabel(a),
-        unit_metric: a.unit_metric,
-        out_packs: out.packs,
-        out_pcs: out.pcs,
-        has_usage: hasUsage,
-        expected_pcs: exp,
-        gap_pcs: exp == null ? null : out.pcs - exp,
-        gap_pct: exp ? Math.round(((out.pcs - exp) / exp) * 1000) / 10 : null,
-      };
-    }).sort((x, y) => (y.has_usage - x.has_usage) || Math.abs(y.gap_pcs || 0) - Math.abs(x.gap_pcs || 0) || x.article.localeCompare(y.article));
-
-    res.json({
-      from,
-      to,
-      counts_finished: num(counts.rows[0].n),
-      unlinked_lines: num(unlinked.rows[0].n),
-      rows,
-      total: rows.length,
-      page: 1,
-      page_size: rows.length,
-    });
-  } catch (err) { next(err); }
-}
 
 // GET /api/stock/keys?vendor_id&floor_id -- ADMIN/OWNER: the packs behind the
 // Current stock figures, one row per sticker WITH its key -- In stock (today's
@@ -790,70 +559,19 @@ async function stickerList(req, res, next) {
   } catch (err) { next(err); }
 }
 
-// GET /api/stock/keys/:key -- one sticker's whole history.
-async function keyHistory(req, res, next) {
-  try {
-    const raw = String(req.params.key || '').trim();
-    const err = keyError(raw);
-    if (err) return res.status(400).json({ message: err });
-    const key = Number(raw);
-
-    const head = (await db.execute({
-      sql: `SELECT x.label_key, ${PACK_COLS}, b.generated_at, b.generated_by
-              FROM label_keys x ${PACK_JOINS('x.label_key')} WHERE x.label_key = ?`,
-      args: [key],
-    })).rows[0];
-    if (!head) return res.status(404).json({ message: `No label has the key ${raw}` });
-
-    const [sightings, state, missed] = await Promise.all([
-      db.execute({
-        sql: `SELECT s.count_id, c.count_date, s.floor_id, f.name AS floor_name, s.scanned_by, s.scanned_at
-                FROM stock_count_scans s JOIN stock_counts c ON c.id = s.count_id JOIN floors f ON f.id = s.floor_id
-               WHERE s.label_key = ? ORDER BY c.count_date`,
-        args: [key],
-      }),
-      db.execute({
-        sql: `WITH ${STATE_CTES}
-              SELECT st.status, oc.id AS out_count_id, oc.count_date AS out_date
-                FROM kstate st LEFT JOIN cc oc ON st.status = '${STATUS.OUT}' AND oc.seq = st.last_seq + 1
-               WHERE st.label_key = ?`,
-        args: [key],
-      }),
-      db.execute({
-        sql: `WITH ${STATE_CTES}, ${MISSED_CTES}
-              SELECT m.count_id, cc.count_date FROM missed m JOIN cc ON cc.id = m.count_id
-               WHERE m.label_key = ? ORDER BY cc.count_date`,
-        args: [key],
-      }),
-    ]);
-    const st = state.rows[0];
-    res.json({
-      label_key: key,
-      ...shapePack(head),
-      generated_at: head.generated_at,
-      generated_by: head.generated_by,
-      status: st.status,
-      out_since: st.out_count_id ? { count_id: num(st.out_count_id), count_date: st.out_date } : null,
-      sightings: sightings.rows.map((r) => ({
-        count_id: num(r.count_id),
-        count_date: r.count_date,
-        floor_id: num(r.floor_id),
-        floor_name: r.floor_name,
-        scanned_by: r.scanned_by,
-        scanned_at: r.scanned_at,
-      })),
-      missed_on: missed.rows.map((r) => ({ count_id: num(r.count_id), count_date: r.count_date })),
-    });
-  } catch (err) { next(err); }
-}
-
-// GET /api/stock/value?date= -- ADMIN/OWNER: what the stock is worth, in
-// rupees, per warehouse and per article (109, client 2026-12-16).
+// GET /api/stock/value?date= -- the Stock value tab: stock per warehouse and
+// per article, live or on any past count day (109, client 2026-12-16). Anyone
+// given the Stock Value page (2026-12-20) sees packs and quantity; RUPEES --
+// the rates, each row's value and every total -- go to Admin/Owner alone, and
+// are not even sent to anyone else.
 //
 // Which packs: with no date (or today's), the live In Stock -- the latest
 // finished day plus today's scans, never a sticker not yet scanned -- each on
-// the floor it was last seen on. With a past date, that day's count: every day
-// is a full count, so the packs scanned on D, on the floor scanned on that day.
+// the floor it was last seen on. With a past date D, the packs HELD on D
+// (HELD_ON_DAY_CTES, the gap rule, client 2026-12-20): seen on or before D and
+// on or after D, so a pack the scanner missed on D still counts on D -- on the
+// floor where it turned up next. A past day's figures therefore rise when a
+// missed pack turns up later.
 //
 // Where: floor -> floors.warehouse_id -> warehouses. A floor still without a
 // warehouse groups as warehouse null ("No warehouse"), never silently dropped.
@@ -862,6 +580,8 @@ async function keyHistory(req, res, next) {
 // day (RATE_IN_FORCE), rupees per the article's own unit, times the pieces
 // (pack_size summed). An article with no rate yet keeps its packs and quantity
 // but has no value, and is counted in missing_rate so the page can say so.
+//
+// `days`: every finished count day, newest first -- the tab's day picker.
 const round2 = (n) => Math.round(n * 100) / 100;
 
 async function stockValue(req, res, next) {
@@ -881,30 +601,28 @@ async function stockValue(req, res, next) {
       ? `WITH ${STATE_CTES},
          packs AS (SELECT st.article_id, st.pack_size, st.seen_floor_id AS floor_id
                      FROM kstate st WHERE st.status = '${STATUS.IN_STOCK}')`
-      : `WITH packs AS (
-           SELECT b.article_id, b.pack_size, s.floor_id
-             FROM stock_count_scans s
-             JOIN stock_counts c ON c.id = s.count_id
-             JOIN label_keys k ON k.label_key = s.label_key
-             JOIN label_batches b ON b.id = k.batch_id
-            WHERE c.count_date = ?)`;
-    const { rows } = await db.execute({
-      sql: `${packs},
-            g AS (
-              SELECT f.warehouse_id, p.article_id, COUNT(*) AS packs, SUM(p.pack_size) AS qty
-                FROM packs p LEFT JOIN floors f ON f.id = p.floor_id
-               GROUP BY f.warehouse_id, p.article_id)
-            SELECT g.warehouse_id, w.name AS warehouse_name, g.article_id,
-                   prm.category, prm.item_name, NULLIF(prm.variant, '') AS variant, prm.unit_metric,
-                   g.packs, g.qty, r.rate, r.effective_date AS rate_date
-              FROM g
-              JOIN packaging_raw_materials prm ON prm.id = g.article_id
-              LEFT JOIN warehouses w ON w.id = g.warehouse_id
-              LEFT JOIN article_rates r ON r.id = ${RATE_IN_FORCE('g.article_id', '?')}
-             ORDER BY (g.warehouse_id IS NULL), w.name COLLATE NOCASE,
-                      prm.category COLLATE NOCASE, prm.item_name COLLATE NOCASE, prm.variant COLLATE NOCASE`,
-      args: live ? [date] : [date, date],
-    });
+      : `WITH ${HELD_ON_DAY_CTES}`;
+    const [{ rows }, dayRows] = await Promise.all([
+      db.execute({
+        sql: `${packs},
+              g AS (
+                SELECT f.warehouse_id, p.article_id, COUNT(*) AS packs, SUM(p.pack_size) AS qty
+                  FROM packs p LEFT JOIN floors f ON f.id = p.floor_id
+                 GROUP BY f.warehouse_id, p.article_id)
+              SELECT g.warehouse_id, w.name AS warehouse_name, g.article_id,
+                     prm.category, prm.item_name, NULLIF(prm.variant, '') AS variant, prm.unit_metric,
+                     g.packs, g.qty, r.rate, r.effective_date AS rate_date
+                FROM g
+                JOIN packaging_raw_materials prm ON prm.id = g.article_id
+                LEFT JOIN warehouses w ON w.id = g.warehouse_id
+                LEFT JOIN article_rates r ON r.id = ${RATE_IN_FORCE('g.article_id', '?')}
+               ORDER BY (g.warehouse_id IS NULL), w.name COLLATE NOCASE,
+                        prm.category COLLATE NOCASE, prm.item_name COLLATE NOCASE, prm.variant COLLATE NOCASE`,
+        args: live ? [date] : [date, date, date],
+      }),
+      db.execute(`SELECT count_date FROM stock_counts WHERE count_date < ${IST_TODAY} ORDER BY count_date DESC`),
+    ]);
+    const days = dayRows.rows.map((r) => r.count_date);
 
     const shaped = rows.map((r) => {
       const qty = num(r.qty);
@@ -944,13 +662,29 @@ async function stockValue(req, res, next) {
       }
     }
     const warehouses = [...byWarehouse.values()];
+    const page = { total: shaped.length, page: 1, page_size: shaped.length };
+
+    // Not Admin/Owner: packs and quantity only. No rate, no value, no totals
+    // -- the warehouses list is there for the page's filter, names only.
+    if (!req.user?.isAdmin) {
+      return res.json({
+        date,
+        live,
+        days,
+        priced: false,
+        rows: shaped.map(({ rate: _r, rate_date: _d, value: _v, ...rest }) => rest),
+        ...page,
+        warehouses: warehouses.map((w) => ({ warehouse_id: w.warehouse_id, warehouse_name: w.warehouse_name })),
+      });
+    }
+
     res.json({
       date,
       live,
+      days,
+      priced: true,
       rows: shaped,
-      total: shaped.length,
-      page: 1,
-      page_size: shaped.length,
+      ...page,
       warehouses,
       totals: {
         packs: warehouses.reduce((n, w) => n + w.packs, 0),
@@ -966,8 +700,7 @@ async function stockValue(req, res, next) {
 module.exports = {
   // station (stationAuth)
   today, scan,
-  // portal, everyone logged in
-  summary, listCounts, getCount, countPacks,
-  // portal, Admin/Owner
-  missedByCount, missedPacks, crossCheck, stickerList, keyHistory, stockValue,
+  // portal: Current Stock (summary), Stock Value (stockValue -- rupees for
+  // Admin/Owner only), Admin/Owner (stickerList)
+  summary, stockValue, stickerList,
 };

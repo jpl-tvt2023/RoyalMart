@@ -2,7 +2,7 @@ const request = require('supertest');
 const bcrypt = require('bcryptjs');
 const app = require('../app');
 const { db } = require('./helpers/db');
-const { STATE_CTES } = require('../src/services/stockCount.service');
+const { STATE_CTES, HELD_ON_DAY_CTES } = require('../src/services/stockCount.service');
 
 // Daily stock counts (migrations 102, 103): the station's scans and the
 // portal's reports. The rules under test:
@@ -10,13 +10,18 @@ const { STATE_CTES } = require('../src/services/stockCount.service');
 //   creates its count, every scan that day joins it (evening deliveries too),
 //   and midnight finishes it. Every day with a scan is a full count.
 //   Day 1 is the baseline. A pack seen before and missing from a finished day
-//   is Out at once. One that comes back is a missed scan (Admin/Owner only),
-//   and the earlier day's Out total corrects itself. A sticker never counted
-//   is never Out. An entry has no floor (106): a pack has no location until its
-//   first scan, then is on the floor of its latest day's scan -- nothing is
-//   flagged. ONE SCAN PER PACK PER DAY: the first stands, later ones that day
-//   are rejected on any floor. A pack scanned today is In Stock at once, and
-//   Out figures move only when a day finishes.
+//   is Out at once. One that comes back WAS there all along (the gap rule,
+//   2026-12-20): looking back, every day it was missed on holds it, on the
+//   floor it turned up on next, and the earlier day's Out total corrects
+//   itself. A sticker never counted is never Out. An entry has no floor (106):
+//   a pack has no location until its first scan, then is on the floor of its
+//   latest day's scan -- nothing is flagged. ONE SCAN PER PACK PER DAY: the
+//   first stands, later ones that day are rejected on any floor. A pack
+//   scanned today is In Stock at once, and Out figures move only when a day
+//   finishes.
+// The per-day Counts, missed scans, the cross-check and a sticker's history
+// were dropped from the portal (2026-12-20); dayFacts() below keeps the day's
+// found / new / Out figures pinned straight from the scans.
 // Messages are asserted verbatim where src/utils/barcodeStation.js mirrors them.
 //
 // Days pass through nextDay(), which moves every count back one day -- today's
@@ -110,8 +115,68 @@ async function expectProgressMatchesStateRules() {
   return p;
 }
 
+// One day's found / new / Out, read off the scans with STATE_CTES -- the
+// figures the dropped Counts tab showed, kept to pin the scenario. Out is a
+// FINISHED day's only (null for today): last seen on the day before, never
+// since -- so a pack that comes back leaves its earlier day's Out.
+async function dayFacts(countId) {
+  const { rows } = await db.execute({
+    sql: `WITH ${STATE_CTES}, d AS (SELECT * FROM days WHERE id = ?)
+          SELECT d.finished,
+                 (SELECT COUNT(*) FROM stock_count_scans s WHERE s.count_id = d.id) AS found,
+                 (SELECT COUNT(*) FROM ks WHERE ks.first_seq = d.seq) AS new_packs,
+                 CASE WHEN d.finished THEN (SELECT COUNT(*) FROM ks WHERE ks.last_seq + 1 = d.seq) END AS out_packs
+            FROM d`,
+    args: [countId],
+  });
+  const r = rows[0];
+  return {
+    finished: !!Number(r.finished),
+    found: Number(r.found),
+    new_packs: Number(r.new_packs),
+    out_packs: r.out_packs == null ? null : Number(r.out_packs),
+  };
+}
+
+const countDate = async (countId) => (await db.execute({
+  sql: 'SELECT count_date FROM stock_counts WHERE id = ?', args: [countId],
+})).rows[0].count_date;
+
+// The packs held on each finished day (HELD_ON_DAY_CTES, the Stock value
+// tab's past day) must match the state rules: held on D <=> first_seq <=
+// seq(D) <= last_seq, on the floor of the first sighting on or after D --
+// where it turned up next. Checks every finished day; returns
+// { count_date: [[key, floor_id], ...] } for HELD_ON_DAY_CTES.
+async function expectHeldMatchesStateRules() {
+  const days = (await db.execute(
+    "SELECT count_date FROM stock_counts WHERE count_date < date('now', '+5 hours', '+30 minutes') ORDER BY count_date",
+  )).rows.map((r) => r.count_date);
+  const pairs = (rows) => rows.map((r) => [String(r.label_key), Number(r.floor_id)]).sort((a, b) => a[0].localeCompare(b[0]));
+  const held = {};
+  for (const d of days) {
+    const got = await db.execute({
+      sql: `WITH ${HELD_ON_DAY_CTES} SELECT label_key, floor_id FROM packs`,
+      args: [d, d],
+    });
+    const rule = await db.execute({
+      sql: `WITH ${STATE_CTES}, d AS (SELECT seq FROM days WHERE count_date = ?)
+            SELECT ks.label_key,
+                   (SELECT s.floor_id FROM stock_count_scans s JOIN days x ON x.id = s.count_id
+                     WHERE s.label_key = ks.label_key AND x.seq >= (SELECT seq FROM d)
+                     ORDER BY x.seq LIMIT 1) AS floor_id
+              FROM ks
+             WHERE ks.first_seq <= (SELECT seq FROM d) AND ks.last_seq >= (SELECT seq FROM d)`,
+      args: [d],
+    });
+    expect(pairs(got.rows)).toEqual(pairs(rule.rows));
+    held[d] = pairs(got.rows);
+  }
+  return held;
+}
+
 const summaryRow = (body, articleId, floorId) => body.rows.find((r) => r.article_id === articleId && r.floor_id === floorId);
-const countRow = (body, id) => body.rows.find((r) => r.id === id);
+// A Stock value row: test floors have no warehouse, so every row is warehouse null.
+const valueRow = (body, articleId) => body.rows.find((r) => r.warehouse_id === null && r.article_id === articleId);
 
 beforeAll(async () => {
   const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
@@ -178,16 +243,6 @@ afterAll(async () => {
   await cleanStock();
   await db.execute("DELETE FROM audit_logs WHERE entity_type = 'stock_count'");
   await db.execute(`UPDATE barcode_station_settings SET pin_hash = NULL, pin_version = 0, failed_attempts = 0, locked_until = NULL WHERE id = 1`);
-  if (fx.poId) {
-    await db.execute({ sql: 'DELETE FROM marketplace_po_lines WHERE po_id = ?', args: [fx.poId] });
-    await db.execute({ sql: 'DELETE FROM marketplace_pos WHERE po_id = ?', args: [fx.poId] });
-  }
-  if (fx.productId) {
-    await db.execute({ sql: 'DELETE FROM product_packaging_requirements WHERE product_id = ?', args: [fx.productId] });
-    await db.execute({ sql: 'DELETE FROM product_barcode_requirements WHERE product_id = ?', args: [fx.productId] });
-    await db.execute({ sql: 'DELETE FROM product_vendor_codes WHERE product_id = ?', args: [fx.productId] });
-    await db.execute({ sql: 'DELETE FROM products WHERE id = ?', args: [fx.productId] });
-  }
   await db.execute({ sql: 'DELETE FROM outbound_vendor_articles WHERE vendor_id = ?', args: [fx.vendorId] });
   await db.execute({ sql: 'DELETE FROM outbound_vendors WHERE id = ?', args: [fx.vendorId] });
   await db.execute({ sql: 'DELETE FROM packaging_raw_materials WHERE id IN (?, ?)', args: [fx.boxId, fx.cartonId] });
@@ -312,7 +367,7 @@ describe('Stock counts — day 1 (the baseline)', () => {
     const sum = (await stock('/summary')).body;
     expect(summaryRow(sum, fx.cartonId, fx.floor1)).toMatchObject({ in_stock_packs: 1 });
     expect(summaryRow(sum, fx.cartonId, fx.floor2)).toBeUndefined();
-    expect((await stock('/counts')).body.rows.find((c) => c.id === counts.c1)).toMatchObject({ found: 3, new_packs: 3 });
+    expect(await dayFacts(counts.c1)).toMatchObject({ found: 3, new_packs: 3 });
   });
 
   test('progress on Day 1: first-ever scans are counted, not expected', async () => {
@@ -347,15 +402,11 @@ describe('Stock counts — day 1 (the baseline)', () => {
     expect(summaryRow(sum.body, fx.boxId, null)).toBeUndefined();
     expect(sum.body.totals).not.toHaveProperty('not_counted_packs');
 
-    const list = await stock('/counts');
-    expect(list.body.today).toBe(fx.today);
-    expect(countRow(list.body, counts.c1)).toMatchObject({ finished: false, found: 3, new_packs: 3, out_packs: null });
-    expect(countRow(list.body, counts.c1)).not.toHaveProperty('flagged');
-
-    const out = await stock(`/counts/${counts.c1}/packs?list=out`);
-    expect(out.status).toBe(409);
-    expect(out.body.message).toBe("Today's count is still in progress — Out shows after midnight");
-    expect((await stock(`/counts/${counts.c1}/packs?list=found`)).body.total).toBe(3);
+    expect(await dayFacts(counts.c1)).toEqual({ finished: false, found: 3, new_packs: 3, out_packs: null });
+    // Stock value lists today as live, and no finished day to pick yet.
+    const val = await stock('/value');
+    expect(val.body).toMatchObject({ date: fx.today, live: true, days: [] });
+    expect(valueRow(val.body, fx.boxId)).toMatchObject({ packs: 2, qty: 200 });
   });
 
   test('after midnight Day 1 is the baseline: in stock where seen, never-scanned in no figure', async () => {
@@ -375,8 +426,10 @@ describe('Stock counts — day 1 (the baseline)', () => {
     expect(res.body.latest_count.id).toBe(counts.c1);
     expect(res.body.today).toBeNull();
 
-    const c1 = (await stock(`/counts/${counts.c1}`)).body.count;
-    expect(c1).toMatchObject({ finished: true, found: 3, new_packs: 3, out_packs: 0 });
+    expect(await dayFacts(counts.c1)).toEqual({ finished: true, found: 3, new_packs: 3, out_packs: 0 });
+    fx.d1 = await countDate(counts.c1);
+    expect((await stock('/value')).body.days).toEqual([fx.d1]);
+    await expectHeldMatchesStateRules();
   });
 });
 
@@ -395,7 +448,8 @@ describe('Stock counts — day 2: a pack goes Out', () => {
     await nextDay();
     // found 3, new 1 (carton 1), Out 1 (box 1). Box 2 is still not scanned:
     // never Out, in no figure.
-    expect((await stock(`/counts/${counts.c2}`)).body.count).toMatchObject({ found: 3, new_packs: 1, out_packs: 1 });
+    expect(await dayFacts(counts.c2)).toMatchObject({ found: 3, new_packs: 1, out_packs: 1 });
+    fx.d2 = await countDate(counts.c2);
   });
 
   test('summary: box 1 Out on the last count, box 2 still in no figure', async () => {
@@ -414,15 +468,20 @@ describe('Stock counts — day 2: a pack goes Out', () => {
     const after = (await stock('/summary')).body;
     expect(after.rows).toEqual(before.rows);
     expect(after.latest_count.id).toBe(counts.c2);
-    expect((await stock('/counts')).body.total).toBe(2);
+    expect((await db.execute('SELECT COUNT(*) AS n FROM stock_counts')).rows[0].n).toBe(2);
+    // Days move with nextDay(); read them again.
+    fx.d1 = await countDate(counts.c1);
+    fx.d2 = await countDate(counts.c2);
   });
 
-  test("day 2's Out list names the pack without its key", async () => {
-    const res = await stock(`/counts/${counts.c2}/packs?list=out`);
+  test("Stock value on day 2: box 1 is not there -- it went Out, as far as anyone knows", async () => {
+    const res = await stock(`/value?date=${fx.d2}`);
     expect(res.status).toBe(200);
-    expect(res.body.total).toBe(1);
-    expect(res.body.rows[0]).toMatchObject({ item_name: fx.boxName, label_no: 2, seen_floor_id: fx.floor1 });
-    expect(res.body.rows[0]).not.toHaveProperty('label_key');
+    expect(res.body).toMatchObject({ date: fx.d2, live: false, days: [fx.d2, fx.d1] });
+    expect(valueRow(res.body, fx.boxId)).toMatchObject({ packs: 1, qty: 100 });
+    expect(valueRow(res.body, fx.cartonId)).toMatchObject({ packs: 2, qty: 20 });
+    expect(JSON.stringify(res.body)).not.toMatch(/label_key/);
+    await expectHeldMatchesStateRules();
   });
 });
 
@@ -457,27 +516,26 @@ describe('Stock counts — day 3: an evening delivery, and the Out pack comes ba
     expect(summaryRow(sum.body, fx.boxId, null)).toBeUndefined();
   });
 
-  test("after midnight: day 3's totals, and day 2's Out total corrects itself with no missed figure", async () => {
-    await nextDay();
-    expect((await stock(`/counts/${counts.c3}`)).body.count).toMatchObject({ finished: true, found: 5, new_packs: 1, out_packs: 0 });
-    const res = await stock('/counts');
-    expect(res.status).toBe(200);
-    expect(countRow(res.body, counts.c2)).toMatchObject({ out_packs: 0, found: 3 });
-    expect(JSON.stringify(res.body)).not.toMatch(/missed/i);
+  test('box 1 is back, so it was there on day 2 all along -- even before midnight', async () => {
+    // Day 2 (still dated yesterday, today being day 3) now holds box 1 too.
+    const d2 = await countDate(counts.c2);
+    const res = await stock(`/value?date=${d2}`);
+    expect(valueRow(res.body, fx.boxId)).toMatchObject({ packs: 2, qty: 200 });
+    const held = await expectHeldMatchesStateRules();
+    // On the floor it turned up on next: day 3's floor 1.
+    expect(held[d2]).toContainEqual([fx.box[1], fx.floor1]);
   });
 
-  test('Admin sees the missed scan on day 2, with the key and the day it turned up', async () => {
-    const list = await stock('/missed');
-    expect(list.status).toBe(200);
-    expect(countRow(list.body, counts.c2)).toMatchObject({ found: 3, missed: 1, miss_rate: 25, operators: [OP] });
-    expect(countRow(list.body, counts.c3)).toMatchObject({ missed: 0 });
-
-    const packs = await stock(`/missed/${counts.c2}`);
-    expect(packs.body.rows).toHaveLength(1);
-    const c3Date = countRow((await stock('/counts')).body, counts.c3).count_date;
-    expect(packs.body.rows[0]).toMatchObject({
-      label_key: Number(fx.box[1]), found_again_count_id: counts.c3, found_again_date: c3Date,
-    });
+  test("after midnight: day 3's totals, and day 2's Out total corrects itself", async () => {
+    await nextDay();
+    expect(await dayFacts(counts.c3)).toEqual({ finished: true, found: 5, new_packs: 1, out_packs: 0 });
+    expect(await dayFacts(counts.c2)).toMatchObject({ out_packs: 0, found: 3 });
+    // Day 2 holds box 0 and box 1 -- one scanned, one missed -- and both cartons.
+    const res = await stock(`/value?date=${await countDate(counts.c2)}`);
+    expect(valueRow(res.body, fx.boxId)).toMatchObject({ packs: 2, qty: 200 });
+    expect(valueRow(res.body, fx.cartonId)).toMatchObject({ packs: 2 });
+    expect(JSON.stringify(res.body)).not.toMatch(/missed/i);
+    await expectHeldMatchesStateRules();
   });
 });
 
@@ -488,10 +546,13 @@ describe('Stock counts — days 4 and 5: a short day, and who may see what', () 
     expect(await expectProgressMatchesStateRules()).toMatchObject({ expected: 5, found: 1, to_go: 4 });
     await nextDay();
     // Box 1, the evening pack and both cartons. Box 2 was never counted.
-    expect((await stock(`/counts/${counts.c4}`)).body.count).toMatchObject({ found: 1, out_packs: 4 });
+    expect(await dayFacts(counts.c4)).toMatchObject({ found: 1, out_packs: 4 });
+    const res = await stock(`/value?date=${await countDate(counts.c4)}`);
+    expect(valueRow(res.body, fx.boxId)).toMatchObject({ packs: 1 });
+    expect(valueRow(res.body, fx.cartonId)).toBeUndefined();
   });
 
-  test('day 5 finds the evening pack and carton 0 again: they become missed scans on day 4', async () => {
+  test('day 5 finds the evening pack and carton 0 again: day 4 held them after all', async () => {
     counts.c5 = (await scan(fx.floor1, [fx.box[0], fx.evening[0]])).body.count.id;
     await scan(fx.floor2, [fx.carton[0]]);
     // Expected is day 4's only pack, box 0. The evening pack and carton 0 come
@@ -499,123 +560,48 @@ describe('Stock counts — days 4 and 5: a short day, and who may see what', () 
     expect(await expectProgressMatchesStateRules()).toMatchObject({ scanned: 3, expected: 1, found: 1, to_go: 0 });
     await nextDay();
     // Box 1 and carton 1, last seen on day 3, are the only real Outs on day 4.
-    expect((await stock(`/counts/${counts.c4}`)).body.count).toMatchObject({ found: 1, out_packs: 2 });
-    expect((await stock(`/counts/${counts.c5}`)).body.count).toMatchObject({ found: 3, new_packs: 0, out_packs: 0 });
-    expect(countRow((await stock('/missed')).body, counts.c4)).toMatchObject({ found: 1, missed: 2 });
+    expect(await dayFacts(counts.c4)).toMatchObject({ found: 1, out_packs: 2 });
+    expect(await dayFacts(counts.c5)).toMatchObject({ found: 3, new_packs: 0, out_packs: 0 });
+    // Day 4 now holds box 0 (scanned), the evening pack and carton 0 (missed,
+    // seen again on day 5). Box 1 and carton 1 are gone.
+    const res = await stock(`/value?date=${await countDate(counts.c4)}`);
+    expect(valueRow(res.body, fx.boxId)).toMatchObject({ packs: 2, qty: 200 });
+    expect(valueRow(res.body, fx.cartonId)).toMatchObject({ packs: 1, qty: 10 });
+    const held = await expectHeldMatchesStateRules();
+    expect(held[await countDate(counts.c4)].map(([k]) => k).sort())
+      .toEqual([fx.box[0], fx.evening[0], fx.carton[0]].sort());
   });
 
-  test('an Employee sees stock and counts, not missed scans, the cross-check or keys', async () => {
+  test('an Employee sees Current stock -- not Stock Value (until given the page) or keys', async () => {
     expect((await stock('/summary', asEmployee)).status).toBe(200);
-    expect((await stock('/counts', asEmployee)).status).toBe(200);
-    expect((await stock(`/counts/${counts.c4}`, asEmployee)).status).toBe(200);
-    expect((await stock(`/counts/${counts.c4}/packs?list=found`, asEmployee)).status).toBe(200);
-    expect((await stock('/missed', asEmployee)).status).toBe(403);
-    expect((await stock(`/missed/${counts.c2}`, asEmployee)).status).toBe(403);
-    expect((await stock('/cross-check', asEmployee)).status).toBe(403);
-    expect((await stock(`/keys/${fx.box[1]}`, asEmployee)).status).toBe(403);
+    expect((await stock('/value', asEmployee)).status).toBe(403);
+    expect((await stock('/keys', asEmployee)).status).toBe(403);
+  });
+
+  test('Counts, missed scans, the cross-check and sticker history are gone', async () => {
+    for (const path of ['/counts', `/counts/${counts.c4}`, `/counts/${counts.c4}/packs?list=out`,
+      '/missed', `/missed/${counts.c2}`, '/cross-check', `/keys/${fx.box[1]}`]) {
+      expect((await stock(path)).status).toBe(404);
+    }
   });
 
   test('a station token gets nowhere near /api/stock', async () => {
-    for (const path of ['/summary', '/counts', '/missed', '/cross-check']) {
+    for (const path of ['/summary', '/value', '/keys']) {
       expect((await stock(path, asStation)).status).toBe(401);
     }
   });
 
-  test('everyone-visible responses carry no keys', async () => {
-    for (const path of ['/summary', '/counts', `/counts/${counts.c4}`, `/counts/${counts.c4}/packs?list=out`]) {
-      const body = JSON.stringify((await stock(path, asEmployee)).body);
+  test('Current stock and Stock value responses carry no keys', async () => {
+    const bodies = [(await stock('/summary', asEmployee)).body, (await stock('/value')).body,
+      (await stock(`/value?date=${await countDate(counts.c4)}`)).body];
+    for (const b of bodies) {
+      const body = JSON.stringify(b);
       expect(body).not.toMatch(/label_key/);
       for (const k of [...fx.box, ...fx.carton, ...fx.evening]) expect(body).not.toContain(k);
     }
   });
-
-  test('pack lists: unknown list name, unknown count', async () => {
-    expect((await stock(`/counts/${counts.c4}/packs?list=gone`)).status).toBe(400);
-    const flagged = await stock(`/counts/${counts.c4}/packs?list=flagged`);
-    expect(flagged.status).toBe(400);
-    expect(flagged.body.message).toBe('list must be found, new or out');
-    expect((await stock('/counts/999999')).status).toBe(404);
-  });
-
-  test("a sticker's history: sightings, missed, Out since", async () => {
-    const res = await stock(`/keys/${fx.box[1]}`);
-    expect(res.status).toBe(200);
-    expect(res.body.status).toBe('out');
-    expect(res.body.out_since.count_id).toBe(counts.c4);
-    expect(res.body.out_since.count_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(res.body.sightings.map((s) => s.count_id)).toEqual([counts.c1, counts.c3]);
-    expect(res.body.missed_on.map((m) => m.count_id)).toEqual([counts.c2]);
-
-    const never = await stock(`/keys/${fx.box[2]}`);
-    expect(never.body.status).toBe('not_counted');
-    expect(never.body.out_since).toBeNull();
-
-    expect((await stock(`/keys/${fx.unknownKey}`)).status).toBe(404);
-    expect((await stock('/keys/12')).status).toBe(400);
-  });
 });
 
-describe('Stock counts — cross-check against dispatches', () => {
-  beforeAll(async () => {
-    // A SKU that uses 2 boxes per unit, sold on a test marketplace, and a PO
-    // for 50 units dispatched today (IST) -- so 100 boxes should have gone.
-    // One more line has no item-code mapping at all.
-    const tag = fx.tag;
-    fx.market = `SC Market ${tag}`;
-    fx.productId = await insertId('INSERT INTO products (sku_code, description) VALUES (?, ?) RETURNING id', [`SC-SKU-${tag}`, 'SC test SKU']);
-    await db.execute({
-      sql: 'INSERT INTO product_packaging_requirements (product_id, packaging_raw_material_id, qty) VALUES (?, ?, 2)',
-      args: [fx.productId, fx.boxId],
-    });
-    await db.execute({
-      sql: 'INSERT INTO product_vendor_codes (product_id, vendor, vendor_item_code) VALUES (?, ?, ?)',
-      args: [fx.productId, fx.market, `SCI-${tag}`],
-    });
-    fx.poId = `SC${tag}`.slice(0, 30);
-    await db.execute({
-      sql: `INSERT INTO marketplace_pos (po_id, vendor, vendor_po_id, status, dispatch_date, created_by)
-            VALUES (?, ?, ?, 'Closed', ?, ?)`,
-      args: [fx.poId, fx.market, `VPO-${tag}`, fx.today, fx.adminId],
-    });
-    await db.execute({
-      sql: 'INSERT INTO marketplace_po_lines (po_id, line_no, item_code, qty) VALUES (?, 1, ?, 50), (?, 2, ?, 7)',
-      args: [fx.poId, `SCI-${tag}`, fx.poId, `UNMAPPED-${tag}`],
-    });
-    fx.weekAgo = (await db.execute({ sql: "SELECT date(?, '-10 days') AS d", args: [fx.today] })).rows[0].d;
-  });
-
-  test('pieces Out against expected use, per labelled article', async () => {
-    const res = await stock(`/cross-check?from=${fx.weekAgo}&to=${fx.today}`);
-    expect(res.status).toBe(200);
-    expect(res.body.counts_finished).toBe(5);
-    expect(res.body.unlinked_lines).toBeGreaterThanOrEqual(1);
-
-    // Boxes: box 1 went Out on day 4 (box 2 was never counted, so never Out)
-    // -- 1 pack of 100 against 50 x 2 = 100 expected.
-    const box = res.body.rows.find((r) => r.article_id === fx.boxId);
-    expect(box).toMatchObject({ out_packs: 1, out_pcs: 100, has_usage: true, expected_pcs: 100, gap_pcs: 0, gap_pct: 0 });
-
-    // Corrugated: no SKU usage, so no expected figure (carton 1 went Out on 4).
-    const carton = res.body.rows.find((r) => r.article_id === fx.cartonId);
-    expect(carton).toMatchObject({ out_packs: 1, out_pcs: 10, has_usage: false, expected_pcs: null, gap_pcs: null });
-  });
-
-  test('a window before any count has no Out', async () => {
-    const res = await stock('/cross-check?from=2001-01-01&to=2001-01-07');
-    expect(res.body.counts_finished).toBe(0);
-    expect(res.body.rows.find((r) => r.article_id === fx.boxId)).toMatchObject({ out_pcs: 0, expected_pcs: 0 });
-  });
-
-  test('date validation', async () => {
-    expect((await stock('/cross-check?from=last-week&to=2026-03-01')).status).toBe(400);
-    expect((await stock('/cross-check?to=2026-3-1')).status).toBe(400);
-    const flipped = await stock('/cross-check?from=2026-03-05&to=2026-03-01');
-    expect(flipped.status).toBe(400);
-    expect(flipped.body.message).toBe('from cannot be after to');
-  });
-});
-
-// Last, so the cross-check's window above is not moved by day 6.
 describe('Stock counts — the Admin sticker list behind Current stock (the XLSX download)', () => {
   test('day 6: one row per pack behind the summary, with its key, status and days', async () => {
     // Box 0, and carton 0 (last seen on floor 2), both scanned on floor 1.
@@ -630,7 +616,9 @@ describe('Stock counts — the Admin sticker list behind Current stock (the XLSX
     expect(p6.by_floor.find((f) => f.floor_id === fx.floor1)).toMatchObject({ expected: 3, found: 2 });
     expect(p6.by_floor.find((f) => f.floor_id === fx.floor2)).toBeUndefined();
     await nextDay();
-    const days = Object.fromEntries((await stock('/counts')).body.rows.map((c) => [c.id, c.count_date]));
+    await expectHeldMatchesStateRules();
+    const days = Object.fromEntries((await db.execute('SELECT id, count_date FROM stock_counts')).rows
+      .map((c) => [Number(c.id), c.count_date]));
 
     const res = await stock('/keys');
     expect(res.status).toBe(200);

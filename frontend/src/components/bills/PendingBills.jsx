@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FileText, Image as ImageIcon, Link2, Paperclip, X } from 'lucide-react';
+import { FileText, Image as ImageIcon, Link2, ReceiptText, X } from 'lucide-react';
 import BillAddButtons from './BillAddButtons';
 import AlsoCovers from './AlsoCovers';
 import ExistingBills from './ExistingBills';
@@ -56,13 +56,13 @@ export default function PendingBills({ poId, src = 'receipt', selfId = null, cur
   return (
     <div className="rounded-lg border border-gray-200 p-3 space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium text-[#003049] flex items-center gap-1.5"><Paperclip size={15} /> Bill</span>
+        <span className="text-sm font-medium text-[#003049] flex items-center gap-1.5"><ReceiptText size={15} /> Bill</span>
         <span className="text-xs text-gray-400">Optional — sent when the {word} is saved</span>
       </div>
 
       {current > 0 && (
         <p className="text-xs text-gray-500">
-          This {word} has {current} bill{current > 1 ? 's' : ''} already — open, share or remove them from the paperclip in the receipts table.
+          This {word} has {current} bill{current > 1 ? 's' : ''} already — open, share or remove them from “{current} bill{current > 1 ? 's' : ''}” in the receipts table.
         </p>
       )}
 

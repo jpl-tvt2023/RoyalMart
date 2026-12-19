@@ -20,6 +20,7 @@ describe('permissions mirror', () => {
       ['outbound_pos', 'Outbound', 'view/edit'],
       ['stitching', 'Outbound', 'view/edit'],
       ['stock', 'Stocks', 'view'],
+      ['stock_value', 'Stocks', 'view'],
       ['products', 'Configurations', 'view/edit'],
       ['masters', 'Configurations', 'view/edit'],
       ['packaging', 'Configurations', 'view/edit'],
@@ -55,10 +56,17 @@ describe('permissions mirror', () => {
     expect(userCan(user, [PAGE.BUILTY, PAGE.GRN])).toBe(true);
     expect(userCan({ roles: ['Owner'], pages: {} }, PAGE.PURCHASE_CONFIG, 'edit')).toBe(true);
     expect(userCan(null, PAGE.GRN)).toBe(false);
-    // Stored before 111 (no pages yet): as before, everything but Purchase Config.
+    // Stored before 111 (no pages yet): as before, everything but Purchase
+    // Config -- and Stock Value, Admin/Owner only until 2026-12-20.
     expect(userCan({ roles: ['Employee'] }, PAGE.STITCHING, 'edit')).toBe(true);
     expect(userCan({ roles: ['Employee'] }, PAGE.PURCHASE_CONFIG)).toBe(false);
+    expect(userCan({ roles: ['Employee'] }, PAGE.STOCK_VALUE)).toBe(false);
+    expect(userCan({ roles: ['Employee'] }, [PAGE.STOCK, PAGE.STOCK_VALUE])).toBe(true);
+    // Stock Value alone opens the Stock page (its route takes either key).
+    expect(userCan({ roles: ['Viewer'], pages: { stock_value: 'view' } }, [PAGE.STOCK, PAGE.STOCK_VALUE])).toBe(true);
+    expect(userCan({ roles: ['Viewer'], pages: { stock_value: 'view' } }, PAGE.STOCK)).toBe(false);
     expect(topLevel('stock')).toBe('view');
+    expect(topLevel('stock_value')).toBe('view');
     expect(topLevel('grn')).toBe('edit');
   });
 });

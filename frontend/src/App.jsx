@@ -143,11 +143,12 @@ export default function App() {
           <Route path="/outbound/vendors" element={
             <ProtectedRoute page={PAGE.OUTBOUND_VENDORS}><OutboundVendorsPage /></ProtectedRoute>
           } />
-          {/* Stock from the daily counts (102). Anyone given the page sees stock
-              and counts; the page hides the Admin/Owner tabs and the server
-              enforces them. */}
+          {/* Stock from the daily counts (102). Two pages, one route: Current
+              stock (PAGE.STOCK) and Stock value (PAGE.STOCK_VALUE) -- either
+              opens it, and the page shows the tabs held. Rupees on Stock value
+              are Admin/Owner only, enforced by the server. */}
           <Route path="/stock" element={
-            <ProtectedRoute page={PAGE.STOCK}><StockPage /></ProtectedRoute>
+            <ProtectedRoute page={[PAGE.STOCK, PAGE.STOCK_VALUE]}><StockPage /></ProtectedRoute>
           } />
           {/* The stock rate card (109): rupees per article, Admin/Owner only. */}
           <Route path="/stock/rates" element={

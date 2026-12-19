@@ -31,16 +31,20 @@ export async function shareBillFile(fileId, lots) {
   return data;
 }
 
+// src narrows to one kind; forLot ("entry:12") to the lots that may share a
+// bill with that one -- for a challan, only those sent out of the same lot.
+const poParams = (src, forLot) => ({ ...(src ? { src } : {}), ...(forLot ? { for: forLot } : {}) });
+
 // The lots of a PO that can take a bill (receipts first, then challan lines in
-// chain order), each with its stage and bill count. src narrows to one kind.
-export async function listPoLots(poId, src) {
-  const { data } = await api.get(`/bill-files/po/${poId}/lots`, { params: src ? { src } : {} });
+// chain order), each with its stage and bill count.
+export async function listPoLots(poId, src, forLot) {
+  const { data } = await api.get(`/bill-files/po/${poId}/lots`, { params: poParams(src, forLot) });
   return data;
 }
 
 // Each distinct bill on a PO's lots once, with the lots it is on.
-export async function listPoBills(poId, src) {
-  const { data } = await api.get(`/bill-files/po/${poId}/files`, { params: src ? { src } : {} });
+export async function listPoBills(poId, src, forLot) {
+  const { data } = await api.get(`/bill-files/po/${poId}/files`, { params: poParams(src, forLot) });
   return data;
 }
 
