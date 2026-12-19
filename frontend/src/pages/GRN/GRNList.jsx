@@ -393,14 +393,20 @@ export default function GRNList() {
   // A deep link with filter/vendor params wins; a bare navigate-back keeps the
   // state restored from sessionStorage instead of resetting to defaults.
   useEffect(() => {
+    // The expiry card is always off when the page is landed on: a deep link
+    // cannot switch it on, and a session that left it on is switched off
+    // (back to the view from before it was switched on).
     if (urlHasFilters(searchParams)) {
-      const f = seededFiltersFromURL(searchParams);
+      const f = { ...seededFiltersFromURL(searchParams), expiry_from: '', expiry_to: '' };
       const v = visibleTab(seededVendorTabFromURL(searchParams), f);
+      setBeforeExpiry(null);
       setFilters(f);
       setVendorTab(v);
       setPage(1);
       load({ filters: f, vendor: v, page: 1 });
       loadCounts(f);
+    } else if (expiryOnIn(filters)) {
+      exitExpiring();
     } else {
       // A session left on the All tab with the expiry switch off would select
       // a hidden tab: land on a vendor tab instead.
