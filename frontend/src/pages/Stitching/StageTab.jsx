@@ -27,6 +27,8 @@ import ChallanModal from './ChallanModal';
 import WriteOffModal from './WriteOffModal';
 import RemoveChallanModal from './RemoveChallanModal';
 import BillFilesCell from '../../components/bills/BillFilesCell';
+import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 
 // The bills dialog's title for a lot: a receipt by its Incoming No (the
 // vendor's bill), a challan by its number and party (the job-work bill).
@@ -336,7 +338,7 @@ function lineQty(c, parentUnit) {
 // a PO line: challans sent on, and material written off. A challan with more
 // than one line gets a total row ABOVE its lines, so the whole challan reads
 // before its parts.
-function OutgoingRows({ lot, columnCount, onEdit, onRemove }) {
+function OutgoingRows({ lot, columnCount, onEdit, onRemove, canEdit = true }) {
   const unit = lot.balance_unit;
   const rowActions = (c, siblings = []) => (
     <td className={tdCls}>
@@ -351,19 +353,20 @@ function OutgoingRows({ lot, columnCount, onEdit, onRemove }) {
             count={c.bill_file_count}
             title={billsTitle(c)}
             also={siblings.filter((s) => s.id !== c.id).map((s) => ({ src: 'entry', id: s.id }))}
+            readOnly={!canEdit}
           />
         )}
         {/* Correct a challan line in place. Gated the same way withdrawing is:
             once material has moved on from it, or it has been closed, changing
             what it says would leave the chain describing something that did
             not happen. A write-off is withdrawn and re-raised instead. */}
-        {c.can_remove && !c.is_write_off && (
+        {canEdit && c.can_remove && !c.is_write_off && (
           <button type="button" onClick={() => onEdit(c)} title="Edit this challan line"
             className="p-1.5 rounded hover:bg-blue-50 text-blue-600">
             <Pencil size={14} />
           </button>
         )}
-        {c.can_remove && (
+        {canEdit && c.can_remove && (
           <button type="button" onClick={() => onRemove(c)}
             title={c.is_write_off ? 'Withdraw this write-off — entered in error' : 'Withdraw this challan line — entered in error'}
             className="p-1.5 rounded hover:bg-amber-50 text-amber-600">
@@ -537,6 +540,9 @@ const EXPORT_COLUMNS = [
 // Warehouse stage to one warehouse's tab, and `tabKey` keeps each warehouse's
 // filters apart from the next one's.
 export default function StageTab({ stage, warehouse = null, tabKey = stage, onOpenCounts }) {
+  // Without edit on Stitching (111) the lots are read-only: no challans,
+  // close/reopen, write-offs, rates, parties or bills.
+  const canEdit = useRBAC().canEditPage(PAGE.STITCHING);
   const pageSizeKey = 'stitching.pageSize';
   // v3: status went from a single string to an array of them. useSessionState
   // does no shape validation, so a session holding the old value would arrive
@@ -653,7 +659,7 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
         <StagePartyCell
           r={r}
           options={partiesByStage[r.stage]}
-          busy={busyKey === r.lot_key}
+          busy={!canEdit || busyKey === r.lot_key}
           onSave={saveStage}
         />
       ),
@@ -726,7 +732,7 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
       // chain, until the client settles a formula for them.
       key: 'rate', header: 'Rate',
       cell: r => (isRateStage(r.stage)
-        ? <StageRateCell key={`${r.lot_key}:${r.stage_rate}`} r={r} busy={busyKey === r.lot_key} onSave={saveStage} />
+        ? <StageRateCell key={`${r.lot_key}:${r.stage_rate}`} r={r} busy={!canEdit || busyKey === r.lot_key} onSave={saveStage} />
         : <span className="whitespace-nowrap"><RateCell r={r} /></span>),
     },
     {
@@ -752,7 +758,7 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
       // The lot's bill -- the vendor's on a receipt, the job-work bill on a
       // challan that brought it here -- as a file or a photo, kept in ROMS.
       key: 'bills', header: 'Bills',
-      cell: r => <BillFilesCell src={r.src} id={r.id} poId={r.po_id} count={r.bill_file_count} title={billsTitle(r)} />,
+      cell: r => <BillFilesCell src={r.src} id={r.id} poId={r.po_id} count={r.bill_file_count} title={billsTitle(r)} readOnly={!canEdit} />,
     },
   ].filter(Boolean);
 
@@ -980,7 +986,7 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
                       <div className="flex items-center gap-1">
                         {/* Material that will never move on: ruined at rest, or
                             gone. Not a stage move, so it names no destination. */}
-                        {Number(r.balance) > EPSILON && !r.is_exit && (
+                        {canEdit && Number(r.balance) > EPSILON && !r.is_exit && (
                           <button
                             type="button"
                             onClick={() => setWritingOff(r)}
@@ -990,7 +996,7 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
                             <Ban size={14} />
                           </button>
                         )}
-                        {r.stage === STOCK_STAGE && !r.closed_at && (
+                        {canEdit && r.stage === STOCK_STAGE && !r.closed_at && (
                           <button
                             type="button"
                             onClick={() => setClosing(r)}
@@ -1000,7 +1006,7 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
                             <PackageCheck size={13} />Close
                           </button>
                         )}
-                        {r.stage === STOCK_STAGE && r.closed_at && (
+                        {canEdit && r.stage === STOCK_STAGE && r.closed_at && (
                           <button
                             type="button"
                             onClick={() => reopen(r)}
@@ -1033,7 +1039,7 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
                             <ExternalLink size={14} />
                           </Link>
                         )}
-                        {r.src === 'entry' && (
+                        {canEdit && r.src === 'entry' && (
                           <button
                             type="button"
                             onClick={() => setConfirmDelete(r)}
@@ -1056,13 +1062,14 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
                       columnCount={COLUMN_COUNT}
                       onEdit={c => setEditingChallan({ lot: r, challan: c })}
                       onRemove={setRemoving}
+                      canEdit={canEdit}
                     />
                   )}
 
                   {/* A lot cannot reach the next stage except under a challan, so
                       this is the only way forward -- and it is on the lot rather
                       than behind an action menu for exactly that reason. */}
-                  {r.can_forward && (
+                  {canEdit && r.can_forward && (
                     <tr className="bg-gray-50/40">
                       <td className={tdCls} />
                       <td className={tdCls} colSpan={COLUMN_COUNT - 1}>

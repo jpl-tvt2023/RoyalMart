@@ -38,7 +38,9 @@ export default function RolesPermissions() {
   const [data, setData] = useState(null); // { roles, catalog, locked }
   const [selectedId, setSelectedId] = useSessionState('roles.selected', null);
   const [view, setView] = useSessionState('roles.view', 'role'); // 'role' | 'overview'
-  const [draft, setDraft] = useState({});
+  // The unsaved ticks, tied to the role (and its last save) they were made on,
+  // so picking another role or a reload shows that role's saved pages.
+  const [draftState, setDraftState] = useState({ key: '', pages: {} });
   const [saving, setSaving] = useState(false);
   const [roleModal, setRoleModal] = useState(null); // 'add' | role
   const [roleForm, setRoleForm] = useState({ name: '', description: '' });
@@ -54,8 +56,9 @@ export default function RolesPermissions() {
     || roles.find((r) => r.name === 'Employee') || roles[0] || null;
   const locked = selected?.kind === ADMIN_KIND;
 
-  // Reset the draft whenever another role is picked or the data reloads.
-  useEffect(() => { setDraft(selected ? { ...selected.pages } : {}); }, [selected?.id, data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const draftKey = selected ? `${selected.id}:${selected.updated_at || ''}` : '';
+  const draft = draftState.key === draftKey ? draftState.pages : (selected?.pages || {});
+  const setDraft = (update) => setDraftState({ key: draftKey, pages: typeof update === 'function' ? update(draft) : update });
 
   const dirty = selected && !locked && !sameMatrix(draft, selected.pages);
   const groups = useMemo(() => {
@@ -376,7 +379,7 @@ export default function RolesPermissions() {
                 {!locked && (
                   <div className="flex items-center gap-2">
                     {dirty && <span className="text-xs text-amber-600">Unsaved changes</span>}
-                    <Button variant="ghost" disabled={!dirty || saving} onClick={() => setDraft({ ...selected.pages })}>Discard</Button>
+                    <Button variant="ghost" disabled={!dirty || saving} onClick={() => setDraftState({ key: '', pages: {} })}>Discard</Button>
                     <Button disabled={!dirty} loading={saving} onClick={save}>Save changes</Button>
                   </div>
                 )}
