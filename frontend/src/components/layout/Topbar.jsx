@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { LogOut, Menu, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { NAV } from '../../utils/roles';
+import { NAV, canSeeLeaf } from '../../utils/roles';
 import NavDropdown from './NavDropdown';
 
 export default function Topbar() {
@@ -12,11 +12,10 @@ export default function Topbar() {
   const [menuOpen, setMenuOpen] = useState(false);
   const mobilePanelRef = useRef(null);
 
-  const userRoles = user?.roles || [];
-
-  // Build the nav the current user is allowed to see. A leaf needs a matching
-  // role; a group keeps only its visible children and is dropped if empty.
-  const canSee = (item) => item.roles.some(r => userRoles.includes(r));
+  // Build the nav the current user is allowed to see. A leaf needs its page
+  // (111, utils/permissions.js); a group keeps only its visible children and is
+  // dropped if empty.
+  const canSee = (item) => canSeeLeaf(user, item);
   const visibleNav = NAV.map(entry => {
     if (entry.children) {
       const children = entry.children.filter(canSee);
@@ -88,7 +87,7 @@ export default function Topbar() {
         <div className="flex items-center gap-3 shrink-0">
           <div className="hidden sm:block text-right">
             <p className="text-sm font-medium text-white leading-tight">{user?.name}</p>
-            <p className="text-xs text-white/50">{userRoles.join(', ') || '—'}</p>
+            <p className="text-xs text-white/50">{(user?.roles || []).join(', ') || '—'}</p>
           </div>
           <button
             onClick={handleLogout}

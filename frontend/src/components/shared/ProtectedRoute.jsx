@@ -1,7 +1,15 @@
 import { Navigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { canSeeLeaf } from '../../utils/roles';
+import { userCan } from '../../utils/permissions';
 
-export default function ProtectedRoute({ children, roles }) {
+// Signed in, and allowed this route (111):
+//   page="grn" [level="edit"]  -- holds that page (at that level)
+//   adminOnly                  -- Admin or Owner
+//   neither                    -- any signed-in user (Dashboard, /force-reset)
+// Not signed in goes to /login; not allowed goes to /dashboard, which every
+// signed-in user has. The server checks again on every call.
+export default function ProtectedRoute({ children, page, level = 'view', adminOnly = false }) {
   const { user, loading } = useAuth();
 
   if (loading) {
@@ -14,9 +22,10 @@ export default function ProtectedRoute({ children, roles }) {
 
   if (!user) return <Navigate to="/login" replace />;
 
-  if (roles && !roles.some(r => (user.roles || []).includes(r))) {
-    return <Navigate to="/dashboard" replace />;
-  }
+  const allowed = adminOnly
+    ? canSeeLeaf(user, { adminOnly: true })
+    : page ? userCan(user, page, level) : true;
+  if (!allowed) return <Navigate to="/dashboard" replace />;
 
   return children;
 }

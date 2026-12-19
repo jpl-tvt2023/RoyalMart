@@ -7,6 +7,7 @@ import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import { useSessionState, hasSessionState } from '../../hooks/useSessionState';
 import { formatDateTime } from '../../utils/formatters';
 import {
@@ -51,7 +52,7 @@ const KIND_COPY = {
 // Session keys are namespaced by `kind` so the two tabs keep independent date
 // filters and vendor selections instead of stomping on each other.
 export default function OutboundTab({ kind = 'packaging' }) {
-  const { canEdit } = useRBAC();
+  const canEdit = useRBAC().canEditPage(PAGE.PROCUREMENT);
   const copy = KIND_COPY[kind];
 
   const [data, setData] = useState(EMPTY);

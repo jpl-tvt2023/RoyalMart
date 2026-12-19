@@ -4,6 +4,7 @@ import toast from 'react-hot-toast';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
 import { formatDateTime } from '../../utils/formatters';
 import {
@@ -22,7 +23,7 @@ const EMPTY = { category: '', item_name: '', unit_metric: '', is_active: true, g
 const inputCls = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30 focus:border-[#c1121f] disabled:bg-gray-50 disabled:text-gray-500';
 
 export default function OutboundProductsTab() {
-  const { canEdit: canAdmin } = useRBAC();
+  const canAdmin = useRBAC().canEditPage(PAGE.PURCHASE_CONFIG);
   // # + Category + Item Name + Unit Metric + Products Using + Last Updated + Status
   const colCount = 8 + (canAdmin ? 1 : 0);
 

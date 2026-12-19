@@ -12,6 +12,7 @@ import PartyNameInput from '../../components/ui/PartyNameInput';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import {
   listBalajiBuilty, getBalajiBuiltyTabs, getBalajiBuiltyOptions, updateBalajiBuilty, deleteBalajiBuilty,
 } from '../../api/balajiBuilty.api';
@@ -69,7 +70,7 @@ const filterParams = (f) => {
 };
 
 export default function BalajiBuiltyList() {
-  const { canEdit } = useRBAC();
+  const canEdit = useRBAC().canEditPage(PAGE.BALAJI_BUILTY);
 
   const [allCount, setAllCount] = useState(0);
   const [filters, setFilters] = useSessionState('balajiBuilty.filters', defaultFilters);

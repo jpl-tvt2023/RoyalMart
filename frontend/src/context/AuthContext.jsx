@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { login as apiLogin, logout as apiLogout } from '../api/auth.api';
+import { login as apiLogin, logout as apiLogout, getMe } from '../api/auth.api';
 
 const AuthContext = createContext(null);
 
@@ -7,14 +7,29 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
+  // Rehydrate from localStorage, then ask the server for the user's live roles
+  // and pages (111) -- an Admin may have changed them since the last sign-in.
+  // A failed call keeps the stored copy (the server enforces either way); a
+  // 401 goes through the axios interceptor, which signs out.
   useEffect(() => {
     const stored = localStorage.getItem('user');
     const token = localStorage.getItem('accessToken');
-    if (stored && token) {
-      try { setUser(JSON.parse(stored)); }
-      catch { localStorage.clear(); }
-    }
-    setLoading(false);
+    if (!stored || !token) { setLoading(false); return; }
+    let parsed;
+    try { parsed = JSON.parse(stored); }
+    catch { localStorage.clear(); setLoading(false); return; }
+    setUser(parsed);
+    let cancelled = false;
+    getMe()
+      .then((fresh) => {
+        if (cancelled || !fresh?.id) return;
+        const merged = { ...parsed, ...fresh };
+        localStorage.setItem('user', JSON.stringify(merged));
+        setUser(merged);
+      })
+      .catch(() => {})
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
   }, []);
 
   const login = useCallback(async (username, password) => {

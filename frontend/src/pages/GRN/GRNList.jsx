@@ -31,6 +31,7 @@ const GRN_LEGEND = [
   { swatch: IN_RTV_ROW, label: 'On the RTV page' },
 ];
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 
 const GRN_STATUS_OPTIONS = [
   'Pending',
@@ -303,7 +304,7 @@ function StatusMultiSelect({ selected, onChange }) {
 }
 
 export default function GRNList() {
-  const { canEdit } = useRBAC();
+  const canEdit = useRBAC().canEditPage(PAGE.GRN);
 
   const [searchParams] = useSearchParams();
   const [vendorTabs, setVendorTabs] = useState([]);
