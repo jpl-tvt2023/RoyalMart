@@ -20,11 +20,14 @@ export function formatDateTime(dateStr) {
   return d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: IST });
 }
 
-// Time of day only, HH:MM in IST -- for a moment known to be today.
-export function formatTime(dateStr) {
+// Full timestamp to the second, 12-hour, IST: "19 Dec 2026, 10:42:07 AM".
+export function formatTimestamp(dateStr) {
   const d = parseAsUtc(dateStr);
   if (!d) return '';
-  return d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: IST });
+  return d.toLocaleString('en-IN', {
+    day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true, timeZone: IST,
+  }).replace(/\b(am|pm)\b/i, (m) => m.toUpperCase());
 }
 
 export function formatQty(qty) {
