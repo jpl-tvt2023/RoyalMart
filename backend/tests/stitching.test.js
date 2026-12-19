@@ -11,6 +11,9 @@ let prefixes;
 let panchalId;
 
 const uid = () => Math.random().toString(36).slice(2, 8);
+// A unique Incoming No: the gate register's number is digits only (2026-12-19).
+let gateSeq = 0;
+const gateNo = () => `${Date.now()}${gateSeq++}`;
 
 // A challan number nobody else will use. Since migration 085 the pair
 // (challan_no, party_name) is unique across the whole business, and this suite
@@ -154,7 +157,7 @@ function receiptBody(overrides = {}) {
     bill_no: `B-${uid()}`,
     checked_by: warehousePocId,
     qty_in_metres: 100,
-    incoming_no: `IN-${uid()}`,
+    incoming_no: gateNo(),
     incoming_stage: 'Processing',
     ...overrides,
   };
@@ -195,7 +198,7 @@ async function processingLot({ qty = 100, process_rate = 5 } = {}) {
     received_qty: 7,
     qty_in_metres: qty,
     process_rate,
-    incoming_no: `G-${uid()}`,
+    incoming_no: gateNo(),
     incoming_stage: 'Processing',
   });
   return { poId, lineId, vendorName, receiptId: receipt.body.id };
@@ -275,7 +278,7 @@ describe('Stitching prefixes master', () => {
   test('renaming an in-use prefix is allowed — it is display-only', async () => {
     const created = await api.createPrefix({ prefix: `RN${uid()}`, stage: 'Processing' });
     const { poId, lineId } = await setupLine();
-    const r1 = await postReceipt(poId, lineId, { incoming_no: 'R-1', incoming_stage: 'Processing' });
+    const r1 = await postReceipt(poId, lineId, { incoming_no: '9001', incoming_stage: 'Processing' });
     await attachPrefix(r1.body.id, created.body.id);
 
     const renamed = `RN2${uid()}`;
@@ -287,7 +290,7 @@ describe('Stitching prefixes master', () => {
   test('re-staging an in-use prefix is refused', async () => {
     const created = await api.createPrefix({ prefix: `RS${uid()}`, stage: 'Processing' });
     const { poId, lineId } = await setupLine();
-    const r2 = await postReceipt(poId, lineId, { incoming_no: 'R-2', incoming_stage: 'Processing' });
+    const r2 = await postReceipt(poId, lineId, { incoming_no: '9002', incoming_stage: 'Processing' });
     await attachPrefix(r2.body.id, created.body.id);
 
     const res = await api.patchPrefix(created.body.id, { stage: 'Packing' });
@@ -305,7 +308,7 @@ describe('Stitching prefixes master', () => {
   test('deactivating an in-use prefix is allowed, but it cannot be used again', async () => {
     const created = await api.createPrefix({ prefix: `DA${uid()}`, stage: 'Processing' });
     const { poId, lineId } = await setupLine();
-    const receipt = await postReceipt(poId, lineId, { incoming_no: 'D-1', incoming_stage: 'Processing' });
+    const receipt = await postReceipt(poId, lineId, { incoming_no: '9003', incoming_stage: 'Processing' });
     await attachPrefix(receipt.body.id, created.body.id);
 
     const del = await api.deletePrefix(created.body.id);
@@ -319,7 +322,7 @@ describe('Stitching prefixes master', () => {
     // A receipt names a stage, and a stage only ever resolves to an ACTIVE
     // prefix -- so a deactivated code simply stops being reachable rather than
     // being refused by name.
-    const reuse = await postReceipt(poId, lineId, { incoming_no: 'D-2', incoming_stage: 'Processing' });
+    const reuse = await postReceipt(poId, lineId, { incoming_no: '9004', incoming_stage: 'Processing' });
     expect(reuse.status).toBe(201);
     const reused = await getReceipt(poId, reuse.body.id);
     expect(reused.incoming_prefix_id).not.toBe(created.body.id);
@@ -328,7 +331,7 @@ describe('Stitching prefixes master', () => {
   test('in_use counts live lots only', async () => {
     const created = await api.createPrefix({ prefix: `IU${uid()}`, stage: 'Processing' });
     const { poId, lineId } = await setupLine();
-    const receipt = await postReceipt(poId, lineId, { incoming_no: 'U-1', incoming_stage: 'Processing' });
+    const receipt = await postReceipt(poId, lineId, { incoming_no: '9005', incoming_stage: 'Processing' });
     await attachPrefix(receipt.body.id, created.body.id);
 
     let list = await api.listPrefixes();
@@ -411,14 +414,14 @@ describe('Receipt rate fields', () => {
   // missing_incoming_stage flag reports, but it cannot be created any more.
   test('a fabric receipt with no stage is refused', async () => {
     const { poId, lineId } = await setupLine();
-    const res = await postReceipt(poId, lineId, { incoming_no: 'IN-legacy', incoming_stage: '' });
+    const res = await postReceipt(poId, lineId, { incoming_no: '9006', incoming_stage: '' });
     expect(res.status).toBe(400);
     expect(res.body.message).toMatch(/Stage is required/);
   });
 
   test('an unknown stage is refused', async () => {
     const { poId, lineId } = await setupLine();
-    const res = await postReceipt(poId, lineId, { incoming_no: 'IN-1', incoming_stage: 'Nowhere' });
+    const res = await postReceipt(poId, lineId, { incoming_no: '1', incoming_stage: 'Nowhere' });
     expect(res.status).toBe(400);
     expect(res.body.message).toMatch(/Stage must be one of/);
   });
@@ -453,7 +456,7 @@ describe('Stitching page — lots and stages', () => {
     // A fabric receipt cannot be CREATED without a stage any more, so the legacy
     // shape is reached by clearing the column -- which is exactly the state
     // every pre-feature row is in, and what missing_incoming_stage reports.
-    const created = await postReceipt(poId, lineId, { incoming_no: 'NOSTAGE-1' });
+    const created = await postReceipt(poId, lineId, { incoming_no: '9007' });
     await attachPrefix(created.body.id, null);
     const all = await api.listStage();
     expect(findLot(all.body.rows, 'receipt', created.body.id)).toBeFalsy();
@@ -501,7 +504,7 @@ describe('Only fabric, and only in metres', () => {
   test('a Processing lot counts the METRES, not the taga delivered', async () => {
     const { poId, lineId } = await setupLine();
     const receipt = await postReceipt(poId, lineId, {
-      received_qty: 6, qty_in_metres: 240, incoming_no: `M-${uid()}`, incoming_stage: 'Processing',
+      received_qty: 6, qty_in_metres: 240, incoming_no: gateNo(), incoming_stage: 'Processing',
     });
     const lot = findLot((await api.listStage({ stage: 'Processing' })).body.rows, 'receipt', receipt.body.id);
     expect(lot.received_qty).toBe(240);
@@ -529,7 +532,7 @@ describe('Only fabric, and only in metres', () => {
         received_qty: 10, received_rate: 10, bill_no: `B-${uid()}`,
         // Packaging names the warehouse it was received at (107) -- which
         // still does not put it on the Stitching page.
-        checked_by: warehousePocId, incoming_no: `P-${uid()}`, warehouse_id: panchalId,
+        checked_by: warehousePocId, incoming_no: gateNo(), warehouse_id: panchalId,
       });
     expect(receipt.status).toBe(201);
 
@@ -539,7 +542,7 @@ describe('Only fabric, and only in metres', () => {
 
   test('a fabric receipt with no metres waits off the page rather than showing as zero', async () => {
     const { poId, lineId } = await setupLine();
-    const receipt = await postReceipt(poId, lineId, { incoming_no: `Z-${uid()}` });
+    const receipt = await postReceipt(poId, lineId, { incoming_no: gateNo() });
     await db.execute({
       sql: 'UPDATE outbound_po_line_receipts SET qty_in_metres = NULL WHERE id = ?',
       args: [receipt.body.id],
@@ -812,6 +815,21 @@ describe('Forwarding through the stages', () => {
     expect(res.status).toBe(200);
   });
 
+  // Digits only, as on the PO receipt (2026-12-19). On a dispatch the number is
+  // carried down and anything sent is ignored (the Challans block), so only an
+  // edit can type one.
+  test('editing a lot\'s incoming number takes digits only', async () => {
+    const { receiptId } = await processingLot();
+    const created = await api.forward({
+      parent_src: 'receipt', parent_id: receiptId, party_name: 'P',
+      sent_qty: 10, received_qty: 10, checked_by: warehousePocId,
+    });
+    const bad = await api.patchLot(created.body.id, { incoming_no: '151 (MKC-12)' });
+    expect(bad.status).toBe(400);
+    expect(bad.body.message).toBe('Incoming No must be a number (digits only)');
+    expect((await api.patchLot(created.body.id, { incoming_no: '0151' })).status).toBe(200);
+  });
+
   test.each([
     [{ party_name: '' }, /Party Name is required/],
     [{ sent_qty: 0 }, /Sent Qty must be a number > 0/],
@@ -1068,7 +1086,7 @@ describe('Listing, filtering and sorting', () => {
 
   test('incoming_no is searched as prefix+number, the way it is printed', async () => {
     const { poId, lineId } = await setupLine();
-    const marker = `FIND${uid()}`;
+    const marker = gateNo();
     const created = await postReceipt(poId, lineId, {
       incoming_no: marker, incoming_stage: 'Processing',
     });
@@ -1194,7 +1212,7 @@ describe('Closing a Panchal lot', () => {
   test('a receipt bought straight at the Panchal stage is closed on save', async () => {
     const { poId, lineId } = await setupLine();
     const receipt = await postReceipt(poId, lineId, {
-      incoming_no: `K-${uid()}`, incoming_stage: 'Warehouse', received_dozens: 20, fresh_dozens: 20,
+      incoming_no: gateNo(), incoming_stage: 'Warehouse', received_dozens: 20, fresh_dozens: 20,
     });
     expect(receipt.status).toBe(201);
 
@@ -1216,7 +1234,7 @@ describe('Closing a Panchal lot', () => {
   test('moving a receipt into Panchal closes it, and out of Panchal reopens it', async () => {
     const { poId, lineId } = await setupLine();
     const receipt = await postReceipt(poId, lineId, {
-      incoming_no: `K-${uid()}`, incoming_stage: 'Packing', received_dozens: 20, fresh_dozens: 20,
+      incoming_no: gateNo(), incoming_stage: 'Packing', received_dozens: 20, fresh_dozens: 20,
     });
     const status = async () => {
       const all = await api.listStage();
@@ -1347,7 +1365,7 @@ describe('Open-lot counts per stage', () => {
     // so filtering by that name isolates this test from every other row.
     const { poId, lineId, vendorName } = await setupLine();
     const receipt = await postReceipt(poId, lineId, {
-      incoming_no: `K-${uid()}`, incoming_stage: 'Warehouse', received_dozens: 20, fresh_dozens: 20,
+      incoming_no: gateNo(), incoming_stage: 'Warehouse', received_dozens: 20, fresh_dozens: 20,
     });
 
     // Closed on save, so it is not open work...
@@ -2479,7 +2497,7 @@ describe('Dozens from Stitching on', () => {
   test('a receipt bought in at Packing carries its own dozens and yield', async () => {
     const { poId, lineId } = await setupLine();
     const receipt = await postReceipt(poId, lineId, {
-      incoming_no: `K-${uid()}`, incoming_stage: 'Packing', received_dozens: 25, fresh_dozens: 25,
+      incoming_no: gateNo(), incoming_stage: 'Packing', received_dozens: 25, fresh_dozens: 25,
     });
     expect(receipt.status).toBe(201);
 
@@ -2495,7 +2513,7 @@ describe('Dozens from Stitching on', () => {
   test('a receipt at Processing is refused a dozen count', async () => {
     const { poId, lineId } = await setupLine();
     const res = await postReceipt(poId, lineId, {
-      incoming_no: `K-${uid()}`, incoming_stage: 'Processing', received_dozens: 25,
+      incoming_no: gateNo(), incoming_stage: 'Processing', received_dozens: 25,
     });
     expect(res.status).toBe(400);
     expect(res.body.message).toMatch(/only counted on fabric received at Stitching, Packing, Warehouse, Third Party/);
@@ -2768,7 +2786,7 @@ describe('Goods bought in dozens or pieces, and Third Party receipts', () => {
     const { poId, lineId } = await typedLine({ um: 'pcs' });
     const receipt = await A(request(app).post(`/api/outbound-pos/${poId}/lines/${lineId}/receipts`)).send({
       received_qty: 120, received_rate: 10, bill_no: `B-${uid()}`,
-      incoming_no: `PC-${uid()}`, incoming_stage: 'Stitching',
+      incoming_no: gateNo(), incoming_stage: 'Stitching',
     });
     expect(receipt.status).toBe(201);
     return { poId, lineId, receiptId: receipt.body.id };
@@ -3409,7 +3427,7 @@ describe('Warehouses', () => {
   test('a receipt booked into a warehouse names it, closes on save, and stays closed moving between warehouses', async () => {
     const w = await newWarehouse();
     const { poId, lineId } = await setupLine();
-    const body = { incoming_no: `K-${uid()}`, incoming_stage: 'Warehouse', received_dozens: 20, fresh_dozens: 20 };
+    const body = { incoming_no: gateNo(), incoming_stage: 'Warehouse', received_dozens: 20, fresh_dozens: 20 };
 
     const unnamed = await postReceipt(poId, lineId, { ...body, warehouse_id: null });
     expect(unnamed.status).toBe(400);
@@ -3440,7 +3458,7 @@ describe('Warehouses', () => {
     const w = await newWarehouse();
     const { poId, lineId } = await setupLine();
     const receipt = await postReceipt(poId, lineId, {
-      incoming_no: `K-${uid()}`, incoming_stage: 'Warehouse', warehouse_id: w.id,
+      incoming_no: gateNo(), incoming_stage: 'Warehouse', warehouse_id: w.id,
       received_dozens: 20, fresh_dozens: 20,
     });
     expect(receipt.status).toBe(201);
@@ -3455,7 +3473,7 @@ describe('Warehouses', () => {
     });
 
     const other = await postReceipt(poId, lineId, {
-      incoming_no: `K-${uid()}`, incoming_stage: 'Packing', received_dozens: 5, fresh_dozens: 5,
+      incoming_no: gateNo(), incoming_stage: 'Packing', received_dozens: 5, fresh_dozens: 5,
     });
     const movedIn = await patchReceipt(poId, lineId, other.body.id, { incoming_stage: 'Warehouse', warehouse_id: w.id });
     expect(movedIn.status).toBe(400);

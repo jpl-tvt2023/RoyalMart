@@ -12,6 +12,8 @@ let warehousePocId;
 let panchalId;
 let uidCounter = 0;
 const uid = () => `${Date.now()}-${uidCounter++}`;
+// A unique Incoming No: the gate register's number is digits only (2026-12-19).
+const gateNo = () => `${Date.now()}${uidCounter++}`;
 
 const DEFAULT_ARTICLES = [{ category: 'Raw Material', item_name: 'Caps' }];
 
@@ -964,9 +966,10 @@ describe('Outbound POs API', () => {
       expect(res.status).toBe(201);
     });
 
-    // The warehouse gate register is alphanumeric, so letters, punctuation and
-    // values that used to fail the whole-number rule are all legitimate now.
-    test.each([['IN-4521'], ['A/2026/0077'], ['abc'], ['0'], ['1.5']])('accepts incoming_no %p', async (value) => {
+    // The gate register's number is digits only (the user, 2026-12-19): the
+    // code before it comes from the stage. Free text let one gate entry be
+    // keyed several ways, which RAMS then read as several deliveries.
+    test.each([['4521'], ['0'], ['20260077']])('accepts incoming_no %p', async (value) => {
       const { poId, lineId } = await setupLine();
       const res = await postReceipt(poId, lineId, { received_qty: 1, incoming_no: value });
       expect(res.status).toBe(201);
@@ -975,6 +978,13 @@ describe('Outbound POs API', () => {
         args: [res.body.id],
       });
       expect(rows[0].incoming_no).toBe(value);
+    });
+
+    test.each([['IN-4521'], ['A/2026/0077'], ['abc'], ['1.5'], ['-1'], ['PNL349'], ['151 (MKC-12)']])('rejects incoming_no %p — digits only', async (value) => {
+      const { poId, lineId } = await setupLine();
+      const res = await postReceipt(poId, lineId, { received_qty: 1, incoming_no: value });
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe('Incoming No must be a number (digits only)');
     });
 
     // The reason migration 066 rebuilt the column as TEXT rather than leaving
@@ -1008,13 +1018,13 @@ describe('Outbound POs API', () => {
 
     test('incoming_no is stored trimmed', async () => {
       const { poId, lineId } = await setupLine();
-      const res = await postReceipt(poId, lineId, { received_qty: 1, incoming_no: '  IN-4521  ' });
+      const res = await postReceipt(poId, lineId, { received_qty: 1, incoming_no: '  4521  ' });
       expect(res.status).toBe(201);
       const { rows } = await db.execute({
         sql: 'SELECT incoming_no FROM outbound_po_line_receipts WHERE id = ?',
         args: [res.body.id],
       });
-      expect(rows[0].incoming_no).toBe('IN-4521');
+      expect(rows[0].incoming_no).toBe('4521');
     });
 
     test('PATCH cannot clear an existing billed rate', async () => {
@@ -1076,15 +1086,40 @@ describe('Outbound POs API', () => {
 
       const res = await request(app)
         .patch(`/api/outbound-pos/${poId}/lines/${lineId}/receipts/${created.body.id}`)
-        .set('Authorization', `Bearer ${token}`).send({ incoming_no: 'IN-77' });
+        .set('Authorization', `Bearer ${token}`).send({ incoming_no: '77' });
       expect(res.status).toBe(200);
 
       const { rows } = await db.execute({
         sql: 'SELECT bill_no, incoming_no FROM outbound_po_line_receipts WHERE id = ?',
         args: [created.body.id],
       });
-      expect(rows[0].incoming_no).toBe('IN-77');
+      expect(rows[0].incoming_no).toBe('77');
       expect(rows[0].bill_no).toBeNull();
+    });
+
+    // The same guarantee for an Incoming No from before it was digits only
+    // (2026-12-19): an edit that leaves it alone keeps working, one that sends
+    // it must send a number, and it is flagged until then.
+    test('a receipt with an older non-numeric incoming_no is flagged, editable without it, and fixed with a number', async () => {
+      const { poId, lineId } = await setupLine();
+      const created = await postReceipt(poId, lineId, { received_qty: 1 });
+      await db.execute({
+        sql: "UPDATE outbound_po_line_receipts SET incoming_no = '01/july' WHERE id = ?",
+        args: [created.body.id],
+      });
+      const patch = (body) => request(app)
+        .patch(`/api/outbound-pos/${poId}/lines/${lineId}/receipts/${created.body.id}`)
+        .set('Authorization', `Bearer ${token}`).send(body);
+      const flagsOf = async () => (await request(app).get(`/api/outbound-pos/${poId}`)
+        .set('Authorization', `Bearer ${token}`)).body.lines[0].receipts[0].flags;
+
+      expect(await flagsOf()).toContain('non_numeric_incoming_no');
+      expect((await patch({ received_qty: 2 })).status).toBe(200);
+      const kept = await patch({ incoming_no: '01/july' });
+      expect(kept.status).toBe(400);
+      expect(kept.body.message).toBe('Incoming No must be a number (digits only)');
+      expect((await patch({ incoming_no: '1' })).status).toBe(200);
+      expect(await flagsOf()).not.toContain('non_numeric_incoming_no');
     });
   });
 
@@ -1239,7 +1274,7 @@ describe('Outbound POs API', () => {
       const po = await createPO({ vendor_id: vendor.body.id, lines: [lineFor(vendor.body.articles[0], { qty: 100 })] });
       const [lineId] = await lineIdsOf(po.body.id);
       const created = await rawPost(po.body.id, lineId, body({
-        received_qty: 50, incoming_no: `IN-${uid()}`, incoming_stage: 'Processing', qty_in_metres: 200,
+        received_qty: 50, incoming_no: gateNo(), incoming_stage: 'Processing', qty_in_metres: 200,
         warehouse_id: panchalId,
       }));
       expect(created.status).toBe(201);
@@ -1316,7 +1351,7 @@ describe('Outbound POs API', () => {
 
     const fabricBody = (overrides = {}) => ({
       received_qty: 100, received_rate: 10, bill_no: `B-${uid()}`, checked_by: warehousePocId,
-      incoming_no: `IN-${uid()}`, incoming_stage: 'Processing', qty_in_metres: 400,
+      incoming_no: gateNo(), incoming_stage: 'Processing', qty_in_metres: 400,
       ...overrides,
     });
 
@@ -1392,7 +1427,7 @@ describe('Outbound POs API', () => {
         const { poId, lineId } = await fabricLine();
         const base = { incoming_stage: 'Third Party', incoming_no: '', fresh_dozens: 20 };
 
-        const withNo = await postReceipt(poId, lineId, fabricBody({ ...base, incoming_no: 'IN-9', outbound_bill_no: 'OB-1' }));
+        const withNo = await postReceipt(poId, lineId, fabricBody({ ...base, incoming_no: '9', outbound_bill_no: 'OB-1' }));
         expect(withNo.status).toBe(400);
         expect(withNo.body.message).toBe('Third Party takes no Incoming No — nothing arrives there');
 
@@ -1622,7 +1657,7 @@ describe('Outbound POs API', () => {
       // What the form sends once the UM has answered the metres and the dozens.
       const plainBody = (overrides = {}) => ({
         received_qty: 120, received_rate: 10, bill_no: `B-${uid()}`,
-        incoming_no: `IN-${uid()}`, incoming_stage: 'Stitching', ...overrides,
+        incoming_no: gateNo(), incoming_stage: 'Stitching', ...overrides,
       });
 
       afterAll(async () => {
@@ -1754,7 +1789,7 @@ describe('Outbound POs API', () => {
 
         // And back out: the outbound bill belongs to the sale and goes with it.
         const back = await patchReceipt(poId, lineId, created.body.id, {
-          incoming_stage: 'Warehouse', warehouse_id: panchalId, incoming_no: 'IN-BACK',
+          incoming_stage: 'Warehouse', warehouse_id: panchalId, incoming_no: '42',
         });
         expect(back.status).toBe(200);
         expect((await lineOf(poId)).receipts[0]).toMatchObject({ incoming_stage: 'Warehouse', outbound_bill_no: null });
@@ -1802,10 +1837,10 @@ describe('Outbound POs API', () => {
         expect(res.body.message).toMatch(/fabric articles only/i);
       });
 
-      test('a plain free-text incoming no still saves', async () => {
+      test('a plain numeric incoming no saves on packaging too', async () => {
         const { poId, lineId } = await packagingLine();
         const res = await postReceipt(poId, lineId, {
-          received_qty: 1, received_rate: 10, incoming_no: 'GATE-99',
+          received_qty: 1, received_rate: 10, incoming_no: '99',
         });
         expect(res.status).toBe(201);
       });
@@ -1928,20 +1963,20 @@ describe('Outbound POs API', () => {
     const listPOs = (query) => request(app).get('/api/outbound-pos').query(query).set('Authorization', `Bearer ${token}`);
 
     // ?incoming_no= is a substring search like ?bill_no=, not the exact-match
-    // integer lookup it was before the column became TEXT — so the digits alone
-    // still find a value carrying a prefix.
+    // integer lookup it was before the column became TEXT — so part of the number
+    // finds it.
     test('?incoming_no matches on a substring, and misses when nothing contains it', async () => {
       const a = await setupLine();
-      await postReceipt(a.poId, a.lineId, { received_qty: 1, incoming_no: 'IN-4521' });
+      await postReceipt(a.poId, a.lineId, { received_qty: 1, incoming_no: '84521' });
       const b = await setupLine();
-      await postReceipt(b.poId, b.lineId, { received_qty: 1, incoming_no: 'IN-9999' });
+      await postReceipt(b.poId, b.lineId, { received_qty: 1, incoming_no: '849999' });
 
       const hit = await listPOs({ incoming_no: '4521', page_size: 'all' });
       const hitIds = hit.body.rows.map(r => r.id);
       expect(hitIds).toContain(a.poId);
       expect(hitIds).not.toContain(b.poId);
 
-      const prefix = await listPOs({ incoming_no: 'IN-', page_size: 'all' });
+      const prefix = await listPOs({ incoming_no: '84', page_size: 'all' });
       const prefixIds = prefix.body.rows.map(r => r.id);
       expect(prefixIds).toEqual(expect.arrayContaining([a.poId, b.poId]));
 
@@ -1951,7 +1986,7 @@ describe('Outbound POs API', () => {
 
     test('a billed rate differing from the agreed rate flags the line and the PO', async () => {
       const { poId, lineId } = await setupLine({ rate: 10 });
-      await postReceipt(poId, lineId, { received_qty: 1, received_rate: 12, incoming_no: 'IN-1' });
+      await postReceipt(poId, lineId, { received_qty: 1, received_rate: 12, incoming_no: '1' });
       const detail = await getPO(poId);
       expect(detail.body.lines[0].flags).toContain('rate_mismatch');
       const list = await listPOs({ order_no: String(poId) });
@@ -1960,7 +1995,7 @@ describe('Outbound POs API', () => {
 
     test('a matching billed rate raises no flag', async () => {
       const { poId, lineId } = await setupLine({ rate: 10 });
-      await postReceipt(poId, lineId, { received_qty: 1, received_rate: 10, incoming_no: 'IN-1' });
+      await postReceipt(poId, lineId, { received_qty: 1, received_rate: 10, incoming_no: '1' });
       const detail = await getPO(poId);
       expect(detail.body.lines[0].flags).toEqual([]);
     });
@@ -1969,14 +2004,14 @@ describe('Outbound POs API', () => {
     // rate is stored as 0 and must never raise a mismatch.
     test('a blank agreed rate never raises a rate mismatch', async () => {
       const { poId, lineId } = await setupLine({ rate: 0 });
-      await postReceipt(poId, lineId, { received_qty: 1, received_rate: 12, incoming_no: 'IN-1' });
+      await postReceipt(poId, lineId, { received_qty: 1, received_rate: 12, incoming_no: '1' });
       const detail = await getPO(poId);
       expect(detail.body.lines[0].flags).not.toContain('rate_mismatch');
     });
 
     test('float round-trip noise does not raise a mismatch', async () => {
       const { poId, lineId } = await setupLine({ rate: 10.1 });
-      await postReceipt(poId, lineId, { received_qty: 1, received_rate: 10.1, incoming_no: 'IN-1' });
+      await postReceipt(poId, lineId, { received_qty: 1, received_rate: 10.1, incoming_no: '1' });
       const detail = await getPO(poId);
       expect(detail.body.lines[0].flags).not.toContain('rate_mismatch');
     });
@@ -1985,7 +2020,7 @@ describe('Outbound POs API', () => {
     // piece), so a difference in the third place is a real mismatch.
     test('a line rate and a billed rate take 3 decimal places, and match at 3', async () => {
       const { poId, lineId } = await setupLine({ rate: 0.156 });
-      const res = await postReceipt(poId, lineId, { received_qty: 1, received_rate: 0.156, incoming_no: 'IN-1' });
+      const res = await postReceipt(poId, lineId, { received_qty: 1, received_rate: 0.156, incoming_no: '1' });
       expect(res.status).toBe(201);
       const detail = await getPO(poId);
       expect(detail.body.lines[0].rate).toBe(0.156);
@@ -1995,7 +2030,7 @@ describe('Outbound POs API', () => {
 
     test('a billed rate off in the third decimal place flags the line', async () => {
       const { poId, lineId } = await setupLine({ rate: 0.156 });
-      await postReceipt(poId, lineId, { received_qty: 1, received_rate: 0.152, incoming_no: 'IN-1' });
+      await postReceipt(poId, lineId, { received_qty: 1, received_rate: 0.152, incoming_no: '1' });
       expect((await getPO(poId)).body.lines[0].flags).toContain('rate_mismatch');
     });
 
@@ -2006,7 +2041,7 @@ describe('Outbound POs API', () => {
       expect(line.body.message).toBe('Line 1: rate can have at most 3 decimal places');
 
       const { poId, lineId } = await setupLine({ rate: 0.156 });
-      const billed = await postReceipt(poId, lineId, { received_qty: 1, received_rate: 0.1567, incoming_no: 'IN-1' });
+      const billed = await postReceipt(poId, lineId, { received_qty: 1, received_rate: 0.1567, incoming_no: '1' });
       expect(billed.status).toBe(400);
       expect(billed.body.message).toBe('Billed Rate can have at most 3 decimal places');
     });
@@ -2036,7 +2071,7 @@ describe('Outbound POs API', () => {
     }
 
     const fabricReceipt = (poId, lineId, overrides = {}) => postReceipt(poId, lineId, {
-      received_qty: 1, incoming_no: `IN-${uid()}`, incoming_stage: 'Processing', qty_in_metres: 40,
+      received_qty: 1, incoming_no: gateNo(), incoming_stage: 'Processing', qty_in_metres: 40,
       ...overrides,
     });
 
@@ -2047,7 +2082,7 @@ describe('Outbound POs API', () => {
 
     test('an incoming number with no stage prefix raises missing_incoming_stage', async () => {
       const { poId, lineId } = await setupFabricLine();
-      const created = await fabricReceipt(poId, lineId, { incoming_no: 'LEGACY-1' });
+      const created = await fabricReceipt(poId, lineId, { incoming_no: '1001' });
       await unstageReceipt(created.body.id);
       const detail = await getPO(poId);
       const receipt = detail.body.lines[0].receipts[0];
@@ -2059,7 +2094,7 @@ describe('Outbound POs API', () => {
 
     test('a receipt on a non-fabric line never raises missing_incoming_stage', async () => {
       const { poId, lineId } = await setupLine();
-      await postReceipt(poId, lineId, { received_qty: 1, incoming_no: 'IN-PACKAGING' });
+      await postReceipt(poId, lineId, { received_qty: 1, incoming_no: '1002' });
       const detail = await getPO(poId);
       expect(detail.body.lines[0].receipts[0].flags).not.toContain('missing_incoming_stage');
     });
@@ -2073,7 +2108,7 @@ describe('Outbound POs API', () => {
 
     test('assigning a stage clears missing_incoming_stage', async () => {
       const { poId, lineId } = await setupFabricLine();
-      const created = await fabricReceipt(poId, lineId, { incoming_no: 'LEGACY-2' });
+      const created = await fabricReceipt(poId, lineId, { incoming_no: '1003' });
       await unstageReceipt(created.body.id);
       expect((await getPO(poId)).body.lines[0].receipts[0].flags).toContain('missing_incoming_stage');
 
@@ -2088,15 +2123,36 @@ describe('Outbound POs API', () => {
 
     test('?flag=missing_incoming_stage returns only POs with an unstaged incoming number', async () => {
       const staged = await setupFabricLine();
-      await fabricReceipt(staged.poId, staged.lineId, { incoming_no: 'IN-STAGED' });
+      await fabricReceipt(staged.poId, staged.lineId, { incoming_no: '1004' });
       const unstaged = await setupFabricLine();
-      const legacy = await fabricReceipt(unstaged.poId, unstaged.lineId, { incoming_no: 'IN-UNSTAGED' });
+      const legacy = await fabricReceipt(unstaged.poId, unstaged.lineId, { incoming_no: '1005' });
       await unstageReceipt(legacy.body.id);
 
       const list = await listPOs({ flag: 'missing_incoming_stage', page_size: 'all' });
       const ids = list.body.rows.map(r => r.id);
       expect(ids).toContain(unstaged.poId);
       expect(ids).not.toContain(staged.poId);
+    });
+
+    // Saved before the Incoming No was digits only (2026-12-19): only a direct
+    // write can make one now.
+    test('?flag=non_numeric_incoming_no returns only POs with an older, non-numeric incoming number', async () => {
+      const numeric = await setupLine();
+      await postReceipt(numeric.poId, numeric.lineId, { received_qty: 1, incoming_no: '0349' });
+      const old = await setupLine();
+      const created = await postReceipt(old.poId, old.lineId, { received_qty: 1 });
+      await db.execute({
+        sql: "UPDATE outbound_po_line_receipts SET incoming_no = '151 (MKC-12)' WHERE id = ?",
+        args: [created.body.id],
+      });
+
+      const list = await listPOs({ flag: 'non_numeric_incoming_no', page_size: 'all' });
+      const ids = list.body.rows.map(r => r.id);
+      expect(ids).toContain(old.poId);
+      expect(ids).not.toContain(numeric.poId);
+      const detail = await getPO(old.poId);
+      expect(detail.body.lines[0].receipts[0].flags).toContain('non_numeric_incoming_no');
+      expect(detail.body.lines[0].receipts[0].flags).not.toContain('missing_incoming_no');
     });
 
     // The test that would catch a regression from derived to stored flags.
@@ -2121,7 +2177,7 @@ describe('Outbound POs API', () => {
       // Genuinely clean needs a stage too — an incoming number without one
       // raises missing_incoming_stage and would keep this PO out of ?flag=none.
       await postReceipt(clean.poId, clean.lineId, {
-        received_qty: 1, incoming_no: 'IN-7',
+        received_qty: 1, incoming_no: '7',
       });
 
       const flagged = await listPOs({ flag: 'missing_incoming_no', page_size: 'all' });
@@ -2174,7 +2230,7 @@ describe('Outbound POs API', () => {
 
     test('Not Approved is PO-scoped — it never appears on a line or a receipt', async () => {
       const { poId, lineId } = await setupLine();
-      await postReceipt(poId, lineId, { received_qty: 1, received_rate: 10, incoming_no: 'IN-1' });
+      await postReceipt(poId, lineId, { received_qty: 1, received_rate: 10, incoming_no: '1' });
       const detail = await getPO(poId);
       expect(detail.body.flags).toContain('not_approved');
       expect(detail.body.lines[0].flags).not.toContain('not_approved');
@@ -2216,31 +2272,37 @@ describe('Outbound POs API', () => {
     // on a line WITHOUT the tick names its own warehouse, so the cases about
     // other flags on such a line pin one (warehouse_id: 1).
     test.each([
-      [{ received_rate: 12, incoming_no: 'IN-1', incoming_prefix_id: 1, warehouse_id: 1 }, { rate: 10 }, ['rate_mismatch']],
-      [{ received_rate: 10, incoming_no: 'IN-1', incoming_prefix_id: 1, warehouse_id: 1 }, { rate: 10 }, []],
-      [{ received_rate: 12, incoming_no: 'IN-1', incoming_prefix_id: 1, warehouse_id: 1 }, { rate: 0 }, []],
+      [{ received_rate: 12, incoming_no: '1', incoming_prefix_id: 1, warehouse_id: 1 }, { rate: 10 }, ['rate_mismatch']],
+      [{ received_rate: 10, incoming_no: '1', incoming_prefix_id: 1, warehouse_id: 1 }, { rate: 10 }, []],
+      [{ received_rate: 12, incoming_no: '1', incoming_prefix_id: 1, warehouse_id: 1 }, { rate: 0 }, []],
       [{ received_rate: 10, incoming_no: null, warehouse_id: 1 }, { rate: 10 }, ['missing_incoming_no']],
       [{ received_rate: 12, incoming_no: null, warehouse_id: 1 }, { rate: 10 }, ['rate_mismatch', 'missing_incoming_no']],
-      [{ received_rate: null, incoming_no: 'IN-1', incoming_prefix_id: 1, warehouse_id: 1 }, { rate: 10 }, []],
+      [{ received_rate: null, incoming_no: '1', incoming_prefix_id: 1, warehouse_id: 1 }, { rate: 10 }, []],
       [{ received_rate: 10, incoming_no: '   ', warehouse_id: 1 }, { rate: 10 }, ['missing_incoming_no']],
       // A number with no stage behind it — the legacy shape, on fabric.
-      [{ received_rate: 10, incoming_no: 'IN-1', incoming_prefix_id: null }, { rate: 10, goes_to_stitching: 1 }, ['missing_incoming_stage']],
-      [{ received_rate: 12, incoming_no: 'IN-1', incoming_prefix_id: null }, { rate: 10, goes_to_stitching: 1 }, ['rate_mismatch', 'missing_incoming_stage']],
+      [{ received_rate: 10, incoming_no: '1', incoming_prefix_id: null }, { rate: 10, goes_to_stitching: 1 }, ['missing_incoming_stage']],
+      [{ received_rate: 12, incoming_no: '1', incoming_prefix_id: null }, { rate: 10, goes_to_stitching: 1 }, ['rate_mismatch', 'missing_incoming_stage']],
       // Booked straight into Third Party: no prefix and no incoming number by
       // design, so neither flag fires.
       [{ received_rate: 10, incoming_no: null, incoming_prefix_id: null, direct_stage: 'Third Party' }, { rate: 10, goes_to_stitching: 1 }, []],
       // The same receipt on anything that is not fabric travels no stage
       // chain, so there is no stage to be missing.
-      [{ received_rate: 10, incoming_no: 'IN-1', incoming_prefix_id: null, warehouse_id: 1 }, { rate: 10 }, []],
+      [{ received_rate: 10, incoming_no: '1', incoming_prefix_id: null, warehouse_id: 1 }, { rate: 10 }, []],
       // No number at all raises missing_incoming_no only — one omission must not
       // light up two flags.
       [{ received_rate: 10, incoming_no: null, incoming_prefix_id: null, warehouse_id: 1 }, { rate: 10 }, ['missing_incoming_no']],
+      // An Incoming No from before it was digits only (2026-12-19). Leading
+      // zeros are still a number; a blank is missing, not "not a number".
+      [{ received_rate: 10, incoming_no: 'IN-1', incoming_prefix_id: 1, warehouse_id: 1 }, { rate: 10 }, ['non_numeric_incoming_no']],
+      [{ received_rate: 10, incoming_no: '151 (MKC-12)', incoming_prefix_id: 1, warehouse_id: 1 }, { rate: 10 }, ['non_numeric_incoming_no']],
+      [{ received_rate: 10, incoming_no: '0349', incoming_prefix_id: 1, warehouse_id: 1 }, { rate: 10 }, []],
+      [{ received_rate: 10, incoming_no: 'IN-1', incoming_prefix_id: null }, { rate: 10, goes_to_stitching: 1 }, ['non_numeric_incoming_no', 'missing_incoming_stage']],
       // Packaging saved before it named a warehouse (107). A separate fact from
       // the gate number, so both can fire.
-      [{ received_rate: 10, incoming_no: 'IN-1', warehouse_id: null }, { rate: 10 }, ['missing_warehouse']],
+      [{ received_rate: 10, incoming_no: '1', warehouse_id: null }, { rate: 10 }, ['missing_warehouse']],
       [{ received_rate: 10, incoming_no: null }, { rate: 10, goes_to_stitching: 0 }, ['missing_incoming_no', 'missing_warehouse']],
       // A stitching receipt holds none of its own -- its stage says where it is.
-      [{ received_rate: 10, incoming_no: 'IN-1', incoming_prefix_id: 1, warehouse_id: null }, { rate: 10, goes_to_stitching: 1 }, []],
+      [{ received_rate: 10, incoming_no: '1', incoming_prefix_id: 1, warehouse_id: null }, { rate: 10, goes_to_stitching: 1 }, []],
     ])('receipt %j against line %j yields %j', (receipt, line, expected) => {
       const actual = RECEIPT_FLAG_KEYS.filter(k => FLAGS[k].js(receipt, line));
       expect(actual.sort()).toEqual([...expected].sort());

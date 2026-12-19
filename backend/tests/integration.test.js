@@ -218,14 +218,14 @@ describe('GET /api/integration/refs: purchase receipts and challans', () => {
   });
 
   test('a receipt carries its bill, rate, quantity, Incoming No and which page it belongs on', async () => {
-    const incoming = `IN-${uid()}`;
+    const incoming = uid();
     const caps = await receipt(capsLine, {
       received_qty: 40, received_rate: 10.5, bill_no: `B-${uid()}`, checked_by: adminId, warehouse_id: panchalId, incoming_no: incoming,
     });
     expect(caps.status).toBe(201);
     const fabric = await receipt(fabricLine, {
       received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
-      qty_in_metres: 100, incoming_no: `G-${uid()}`, incoming_stage: 'Processing',
+      qty_in_metres: 100, incoming_no: uid(), incoming_stage: 'Processing',
     });
     expect(fabric.status).toBe(201);
 
@@ -241,6 +241,9 @@ describe('GET /api/integration/refs: purchase receipts and challans', () => {
 
     const f = rows.find((r) => r.id === fabric.body.id);
     expect(f).toMatchObject({ goes_to_stitching: 1, stage: 'Processing', incoming_prefix: 'PRC', warehouse_name: null });
+    // The metres counted when the fabric was booked in, for RAMS's bill check to compare.
+    expect(f.qty_in_metres).toBe(100);
+    expect(c.qty_in_metres).toBeNull();
   });
 
   test('a deleted receipt is left out', async () => {
@@ -255,7 +258,7 @@ describe('GET /api/integration/refs: purchase receipts and challans', () => {
   test('a challan carries the stage it left, its rate and unit, and the origin PO and article', async () => {
     const lot = await receipt(fabricLine, {
       received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
-      qty_in_metres: 100, incoming_no: `G-${uid()}`, incoming_stage: 'Processing',
+      qty_in_metres: 100, incoming_no: uid(), incoming_stage: 'Processing',
     });
     const sent = await challan({ parent_id: lot.body.id, sent_qty: 60, received_qty: 58, received_dozens: 58, process_rate: 7 });
     expect(sent.status).toBe(201);
@@ -272,7 +275,7 @@ describe('GET /api/integration/refs: purchase receipts and challans', () => {
   test('write-offs and withdrawn challans are left out', async () => {
     const lot = await receipt(fabricLine, {
       received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
-      qty_in_metres: 100, incoming_no: `G-${uid()}`, incoming_stage: 'Processing',
+      qty_in_metres: 100, incoming_no: uid(), incoming_stage: 'Processing',
     });
     const off = await A(request(app).post('/api/stitching/write-off')).send({
       parent_src: 'receipt', parent_id: lot.body.id, qty: 5, reason: 'water damage',

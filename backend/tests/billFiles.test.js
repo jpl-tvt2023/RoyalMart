@@ -13,6 +13,8 @@ let token;
 let adminId;
 let uidCounter = 0;
 const uid = () => `${Date.now().toString(36)}${uidCounter++}`;
+// A unique Incoming No: the gate register's number is digits only (2026-12-19).
+const gateNo = () => `${Date.now()}${uidCounter++}`;
 
 const A = (r) => r.set('Authorization', `Bearer ${token}`);
 
@@ -50,7 +52,7 @@ async function newPo() {
 async function lot(po) {
   const res = await A(request(app).post(`/api/outbound-pos/${po.poId}/lines/${po.lineId}/receipts`)).send({
     received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
-    qty_in_metres: 100, incoming_no: `G-${uid()}`, incoming_stage: 'Processing',
+    qty_in_metres: 100, incoming_no: gateNo(), incoming_stage: 'Processing',
   });
   expect(res.status).toBe(201);
   return res.body.id;

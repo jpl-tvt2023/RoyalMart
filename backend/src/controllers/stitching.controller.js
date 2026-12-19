@@ -23,6 +23,10 @@ const padOrderNo = (id) => String(id).padStart(3, '0');
 // text, bounded only so a paste accident cannot land an essay in the column.
 const TEXT_MAX = 50;
 
+// The Incoming No is digits only -- same rule and reasoning as INCOMING_NO_RE
+// in outboundPOs.controller.js (the user, 2026-12-19), keep the two in step.
+const INCOMING_NO_RE = /^\d+$/;
+
 const PAGE_SIZES = [10, 25, 50, 100];
 
 // Twin of NONE_SELECTED in outboundPOs.controller.js — a multi-select filter with
@@ -1002,6 +1006,10 @@ async function validateEntryFields(body, {
     const s = String(body.incoming_no).trim();
     if (!s) return 'Incoming No cannot be blank';
     if (s.length > TEXT_MAX) return `Incoming No must be ${TEXT_MAX} characters or less`;
+    // On an edit only: on CREATE the number is carried from the parent and
+    // anything sent is overwritten (below), so a lot out of an older,
+    // non-numeric receipt can still move on down the chain.
+    if (!requireAll && !INCOMING_NO_RE.test(s)) return 'Incoming No must be a number (digits only)';
   }
 
   // On CREATE the incoming number is derived, never supplied -- the prefix

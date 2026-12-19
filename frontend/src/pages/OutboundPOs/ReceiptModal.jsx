@@ -619,13 +619,16 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
               label="Incoming No"
               required={stitching}
               hint={stitching
-                ? 'The gate register number — the code that prints before it follows from the stage'
-                : 'Free text — the gate register reference'}
+                ? 'The gate register number, digits only — the code that prints before it follows from the stage'
+                : 'The gate register number, digits only'}
             >
+              {/* Not stripped as it is typed: an older receipt's non-numeric
+                  number shows as it is, and Save says what is wrong with it. */}
               <input
                 value={form.incoming_no}
                 onChange={e => setField('incoming_no', e.target.value)}
                 className={inputCls}
+                inputMode="numeric"
                 maxLength={INCOMING_NO_MAX}
                 placeholder="e.g. 0077"
               />

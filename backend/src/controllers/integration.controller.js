@@ -70,7 +70,7 @@ const REFS = {
              p.vendor_id, v.name AS vendor_name,
              l.category, l.item_name, l.variant, l.rate AS po_rate,
              COALESCE(r.unit_metric, l.unit_metric) AS unit_metric,
-             r.received_qty, r.received_rate, r.bill_no,
+             r.received_qty, r.qty_in_metres, r.received_rate, r.bill_no,
              sp.prefix AS incoming_prefix, r.incoming_no,
              COALESCE(sp.stage, r.direct_stage) AS stage, w.name AS warehouse_name,
              CASE WHEN op.goes_to_stitching = 1 THEN 1 ELSE 0 END AS goes_to_stitching,
