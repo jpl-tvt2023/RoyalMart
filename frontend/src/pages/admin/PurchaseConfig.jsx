@@ -7,6 +7,8 @@ import WarehousesTab from '../Configurations/WarehousesTab';
 import BarcodeStationTab from '../Configurations/BarcodeStationTab';
 import FloorsTab from '../Configurations/FloorsTab';
 import { useSessionState } from '../../hooks/useSessionState';
+import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import {
   listCompanies, createCompany, updateCompany, deleteCompany,
 } from '../../api/companies.api';
@@ -18,7 +20,8 @@ const TABS = [
   { key: 'stitchingParties', label: 'Stitching Parties' },
   { key: 'warehouses', label: 'Warehouses' },
   { key: 'floors', label: 'Floors' },
-  { key: 'barcodeStation', label: 'Barcode Station' },
+  // The PIN stays with Admin/Owner even when Purchase Config is given to a role (111).
+  { key: 'barcodeStation', label: 'Barcode Station', adminOnly: true },
 ];
 
 const SUBTITLES = {
@@ -32,10 +35,12 @@ const SUBTITLES = {
 };
 
 export default function PurchaseConfig() {
+  const { isAdmin } = useRBAC();
+  const tabs = TABS.filter(t => !t.adminOnly || isAdmin);
   const [storedTab, setTab] = useSessionState('purchaseConfig.tab', 'global');
   // A session that stored a tab key from an earlier layout would otherwise render
   // no body and highlight no button.
-  const tab = TABS.some(t => t.key === storedTab) ? storedTab : 'global';
+  const tab = tabs.some(t => t.key === storedTab) ? storedTab : 'global';
 
   return (
     <AppShell>
@@ -45,7 +50,7 @@ export default function PurchaseConfig() {
       </div>
 
       <div className="flex gap-1 mb-4 border-b border-gray-200">
-        {TABS.map(t => (
+        {tabs.map(t => (
           <button
             key={t.key}
             type="button"
@@ -66,6 +71,7 @@ export default function PurchaseConfig() {
           createFn={createCompany}
           updateFn={updateCompany}
           deleteFn={deleteCompany}
+          editPage={PAGE.PURCHASE_CONFIG}
         />
       )}
       {tab === 'outboundProducts' && <OutboundProductsTab />}

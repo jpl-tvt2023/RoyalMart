@@ -12,6 +12,7 @@ import { listOutboundProducts } from '../../api/outboundProducts.api';
 import { Plus, Pencil, Trash2, Search, Upload, Download } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import { useSessionState } from '../../hooks/useSessionState';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
 import BulkUploadModal from '../products/BulkUploadModal';
@@ -95,7 +96,7 @@ export default function PackagingList() {
 const EMPTY_RAW_MATERIAL = { category: '', item_name: '', variant: '', unit_metric: '' };
 
 function PackagingCatalogTab() {
-  const { canEdit: canWrite } = useRBAC();
+  const canWrite = useRBAC().canEditPage(PAGE.PACKAGING);
 
   const [rows, setRows] = useState([]);
   const [masterRows, setMasterRows] = useState([]);

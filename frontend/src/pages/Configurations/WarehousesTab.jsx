@@ -6,6 +6,8 @@ import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
+import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import { formatDateTime } from '../../utils/formatters';
 import {
   listWarehouses, createWarehouse, updateWarehouse, deleteWarehouse,
@@ -30,6 +32,8 @@ const EMPTY_FORM = { name: '', code: '', prefix: '' };
  * that one, live on the Stitching Prefixes tab like every other stage's.
  */
 export default function WarehousesTab() {
+  // Add / edit / deactivate: edit on Purchase Config (111).
+  const canEdit = useRBAC().canEditPage(PAGE.PURCHASE_CONFIG);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState(null); // 'add' | { type: 'edit', row }
@@ -111,7 +115,7 @@ export default function WarehousesTab() {
         <p className="text-sm text-gray-500">
           Each warehouse gets its own tab on the Stitching page, and is offered wherever goods can be sent or received.
         </p>
-        <Button size="sm" onClick={openAdd}><Plus size={15} />Add Warehouse</Button>
+        {canEdit && <Button size="sm" onClick={openAdd}><Plus size={15} />Add Warehouse</Button>}
       </div>
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
@@ -152,18 +156,22 @@ export default function WarehousesTab() {
                   </td>
                   <td className="px-4 py-2">
                     <div className="flex items-center gap-1">
-                      <button type="button" onClick={() => openEdit(row)} title="Edit" className="p-1.5 rounded hover:bg-gray-100 text-gray-500">
-                        <Pencil size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => (row.is_active ? setConfirmDeactivate(row) : setActive(row, true))}
-                        disabled={toggling}
-                        title={row.is_active ? 'Deactivate' : 'Reactivate'}
-                        className={`p-1.5 rounded disabled:opacity-40 ${row.is_active ? 'hover:bg-red-50 text-red-500' : 'hover:bg-green-50 text-green-600'}`}
-                      >
-                        <Power size={14} />
-                      </button>
+                      {canEdit && (
+                        <>
+                        <button type="button" onClick={() => openEdit(row)} title="Edit" className="p-1.5 rounded hover:bg-gray-100 text-gray-500">
+                          <Pencil size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => (row.is_active ? setConfirmDeactivate(row) : setActive(row, true))}
+                          disabled={toggling}
+                          title={row.is_active ? 'Deactivate' : 'Reactivate'}
+                          className={`p-1.5 rounded disabled:opacity-40 ${row.is_active ? 'hover:bg-red-50 text-red-500' : 'hover:bg-green-50 text-green-600'}`}
+                        >
+                          <Power size={14} />
+                        </button>
+                        </>
+                      )}
                       <HistoryButton entityType="warehouse" entityId={row.id} title={`${row.name} history`} />
                     </div>
                   </td>

@@ -20,6 +20,7 @@ import { usesPickupDate } from '../../utils/pickupDate';
 import { isValidDateString } from '../../utils/dateValidation';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 
 const STATUS_COLORS = { Open: 'blue', Closed: 'green' };
 
@@ -101,7 +102,7 @@ const buildColumns = (vendorTab) => {
 };
 
 export default function OrderSummaryList() {
-  const { canEdit } = useRBAC();
+  const canEdit = useRBAC().canEditPage(PAGE.ORDER_SUMMARY);
 
   const [searchParams] = useSearchParams();
   const [vendorTabs, setVendorTabs] = useState([{ key: '', label: 'Master' }]);

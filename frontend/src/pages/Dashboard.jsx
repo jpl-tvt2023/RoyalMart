@@ -9,6 +9,7 @@ import { listVendors } from '../api/vendors.api';
 import { ClipboardList, Truck, CalendarClock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useRBAC } from '../hooks/useRBAC';
+import { PAGE } from '../utils/permissions';
 
 const isoLocal = (d) => {
   const y = d.getFullYear();
@@ -237,9 +238,13 @@ function PoStatusByVendorTable({ data, vendors, navigate }) {
 export default function Dashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const { canAccess } = useRBAC();
-  const canSeeGRN    = canAccess('Admin', 'Owner', 'Employee', 'Office_POC', 'Warehouse_POC');
-  const canSeeExpiry = canAccess('Admin', 'Owner', 'Employee', 'Office_POC', 'Warehouse_POC');
+  // Each section shows -- and is fetched -- only if the user can see the page
+  // it links to (111). The server refuses the rest anyway.
+  const { can } = useRBAC();
+  const canSeeOrders = can(PAGE.ORDER_SUMMARY);
+  const canSeePOs    = can(PAGE.PURCHASE_ORDERS);
+  const canSeeGRN    = can(PAGE.GRN);
+  const canSeeExpiry = canSeePOs;
 
   const [state, setState] = useState({});
   const [loading, setLoading] = useState(true);
@@ -260,13 +265,16 @@ export default function Dashboard() {
 
   useEffect(() => {
     const calls = [];
-    calls.push(listOrderSummary({ status: 'Open', page: 1, page_size: 10 }).then(r => ['openOrders', r.total ?? 0]).catch(() => ['openOrders', 0]));
-    calls.push(listOrderSummary({ has_tracking: 'no', page: 1, page_size: 10 }).then(r => ['awaitingDispatch', r.total ?? 0]).catch(() => ['awaitingDispatch', 0]));
-
+    if (canSeeOrders) {
+      calls.push(listOrderSummary({ status: 'Open', page: 1, page_size: 10 }).then(r => ['openOrders', r.total ?? 0]).catch(() => ['openOrders', 0]));
+      calls.push(listOrderSummary({ has_tracking: 'no', page: 1, page_size: 10 }).then(r => ['awaitingDispatch', r.total ?? 0]).catch(() => ['awaitingDispatch', 0]));
+      calls.push(getOrderSummaryCountsByPoc().then(r => ['pocCounts', r]).catch(() => ['pocCounts', { office: [], warehouse: [] }]));
+    }
     if (canSeeGRN) {
       calls.push(getGrnAppointmentsByDate(todayStr).then(r => ['grnToday', r.rows || []]).catch(() => ['grnToday', []]));
       calls.push(getGrnAppointmentsByDate(yestStr).then(r => ['grnYesterday', r.rows || []]).catch(() => ['grnYesterday', []]));
-      calls.push(getOrderSummaryCountsByPoc().then(r => ['pocCounts', r]).catch(() => ['pocCounts', { office: [], warehouse: [] }]));
+    }
+    if (canSeePOs) {
       calls.push(getPoStatusCountsByVendor().then(r => ['poStatusByVendor', r]).catch(() => ['poStatusByVendor', { rows: [], totals: { open: 0, closed: 0, deleted: 0 } }]));
     }
     if (canSeeExpiry) {
@@ -277,7 +285,7 @@ export default function Dashboard() {
     Promise.all(calls)
       .then(entries => setState(Object.fromEntries(entries)))
       .finally(() => setLoading(false));
-  }, [canSeeGRN, canSeeExpiry, todayStr, yestStr, expiredToStr, in7Str, in15Str]);
+  }, [canSeeOrders, canSeePOs, canSeeGRN, canSeeExpiry, todayStr, yestStr, expiredToStr, in7Str, in15Str]);
 
   return (
     <AppShell>
@@ -295,20 +303,24 @@ export default function Dashboard() {
       ) : (
         <>
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-            <StatCard
-              to="/order-summary?status=Open"
-              label="Open Orders"
-              value={state.openOrders ?? 0}
-              icon={ClipboardList}
-              color={thresholdColor(state.openOrders ?? 0, TH_ORDERS)}
-            />
-            <StatCard
-              to="/order-summary?has_tracking=no"
-              label="Awaiting Dispatch"
-              value={state.awaitingDispatch ?? 0}
-              icon={Truck}
-              color={thresholdColor(state.awaitingDispatch ?? 0, TH_AWAITING)}
-            />
+            {canSeeOrders && (
+              <>
+              <StatCard
+                to="/order-summary?status=Open"
+                label="Open Orders"
+                value={state.openOrders ?? 0}
+                icon={ClipboardList}
+                color={thresholdColor(state.openOrders ?? 0, TH_ORDERS)}
+              />
+              <StatCard
+                to="/order-summary?has_tracking=no"
+                label="Awaiting Dispatch"
+                value={state.awaitingDispatch ?? 0}
+                icon={Truck}
+                color={thresholdColor(state.awaitingDispatch ?? 0, TH_AWAITING)}
+              />
+              </>
+            )}
             {canSeeExpiry && (
               <>
                 <StatCard
@@ -336,9 +348,13 @@ export default function Dashboard() {
             )}
           </div>
 
-          <Legend items={THRESHOLD_LEGEND} className="mt-3" />
+          {(canSeeOrders || canSeeExpiry) && <Legend items={THRESHOLD_LEGEND} className="mt-3" />}
 
-          {canSeeGRN && (
+          {!canSeeOrders && !canSeePOs && !canSeeGRN && (
+            <p className="mt-4 text-sm text-gray-500">Use the menu above to open the pages you have access to.</p>
+          )}
+
+          {canSeePOs && (
             <section className="mt-6">
               <h2 className="text-sm font-semibold text-[#003049] mb-2">Purchase Orders by Vendor</h2>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -357,7 +373,7 @@ export default function Dashboard() {
             </section>
           )}
 
-          {canSeeGRN && (() => {
+          {canSeeOrders && (() => {
             const officeSplit = splitByPoCount(state.pocCounts?.office);
             const warehouseSplit = splitByPoCount(state.pocCounts?.warehouse);
             return (

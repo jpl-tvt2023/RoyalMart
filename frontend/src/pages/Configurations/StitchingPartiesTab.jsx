@@ -6,6 +6,8 @@ import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
+import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import { formatDateTime } from '../../utils/formatters';
 import { PARTY_USE_STAGES } from '../../utils/stitching';
 import {
@@ -37,6 +39,8 @@ const SHORT_NAME_MAX = 10;
  * and those rows need someone to come and tick them.
  */
 export default function StitchingPartiesTab() {
+  // Add / edit / deactivate: edit on Purchase Config (111).
+  const canEdit = useRBAC().canEditPage(PAGE.PURCHASE_CONFIG);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState(null); // 'add' | { type: 'edit', row }
@@ -128,7 +132,7 @@ export default function StitchingPartiesTab() {
           lot&apos;s Stage Party (the sender on any challan out of it) offers only parties
           tagged for that lot&apos;s stage.
         </p>
-        <Button size="sm" onClick={openAdd}><Plus size={15} />Add Party</Button>
+        {canEdit && <Button size="sm" onClick={openAdd}><Plus size={15} />Add Party</Button>}
       </div>
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
@@ -181,13 +185,17 @@ export default function StitchingPartiesTab() {
                   </td>
                   <td className="px-4 py-2">
                     <div className="flex items-center gap-1">
-                      <button type="button" onClick={() => openEdit(row)} title="Edit" className="p-1.5 rounded hover:bg-gray-100 text-gray-500">
-                        <Pencil size={14} />
-                      </button>
-                      {!!row.is_active && (
-                        <button type="button" onClick={() => setConfirmDelete(row)} title="Deactivate" className="p-1.5 rounded hover:bg-red-50 text-red-500">
-                          <Trash2 size={14} />
+                      {canEdit && (
+                        <>
+                        <button type="button" onClick={() => openEdit(row)} title="Edit" className="p-1.5 rounded hover:bg-gray-100 text-gray-500">
+                          <Pencil size={14} />
                         </button>
+                        {!!row.is_active && (
+                          <button type="button" onClick={() => setConfirmDelete(row)} title="Deactivate" className="p-1.5 rounded hover:bg-red-50 text-red-500">
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                        </>
                       )}
                       <HistoryButton entityType="stitching_party" entityId={row.id} title={`${row.name} history`} />
                     </div>
