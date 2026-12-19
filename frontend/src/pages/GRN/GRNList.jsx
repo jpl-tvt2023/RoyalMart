@@ -667,12 +667,13 @@ export default function GRNList() {
   return (
     <AppShell>
       <div className="flex items-center justify-between mb-4 flex-wrap gap-3">
-        <div className="flex items-center gap-4 flex-wrap">
-          <div>
-            <h1 className="text-2xl font-bold text-[#003049]">GRN</h1>
-            <p className="text-gray-500 text-sm">{total} order{total !== 1 ? 's' : ''} · {vendorTab === ALL_TAB ? 'All vendors' : vendorTab}</p>
-          </div>
+        <div>
+          <h1 className="text-2xl font-bold text-[#003049]">GRN</h1>
+          <p className="text-gray-500 text-sm">{total} order{total !== 1 ? 's' : ''} · {vendorTab === ALL_TAB ? 'All vendors' : vendorTab}</p>
+        </div>
+        <div className="flex items-center gap-2 flex-wrap">
           <StatCard
+            size="compact"
             onClick={toggleExpiring}
             active={expiryOn}
             color="red"
@@ -681,10 +682,10 @@ export default function GRNList() {
             label={`GRN expiring in ${EXPIRY_WINDOW_DAYS} days`}
             title={`GRNs still open (not Returned to Vendor or GRN Received) with a PO expiry date in the next ${EXPIRY_WINDOW_DAYS} days, all vendors. Amazon and Flipkart are not included. ${expiryOn ? 'Click to go back.' : 'Click to list them.'}`}
           />
+          <Button variant="outline" onClick={downloadXLSX} loading={exporting}>
+            <Download size={16} />Download XLSX
+          </Button>
         </div>
-        <Button variant="outline" onClick={downloadXLSX} loading={exporting}>
-          <Download size={16} />Download XLSX
-        </Button>
       </div>
 
       <div className="flex gap-1 mb-4 border-b border-gray-200">
