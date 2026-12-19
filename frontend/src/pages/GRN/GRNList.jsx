@@ -7,6 +7,7 @@ import AppShell from '../../components/layout/AppShell';
 import Button from '../../components/ui/Button';
 import Badge from '../../components/ui/Badge';
 import Legend from '../../components/ui/Legend';
+import StatCard from '../../components/ui/StatCard';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import Pagination, { loadPersistedPageSize, persistPageSize } from '../../components/ui/Pagination';
 import { useSessionState } from '../../hooks/useSessionState';
@@ -98,6 +99,10 @@ const defaultFilters = () => {
 const ALL_TAB = 'All';
 // Expiry card window: today through today+7, inclusive.
 const EXPIRY_WINDOW_DAYS = 7;
+// The All tab exists only while the expiry card is switched on (expiry filter
+// set); any other time it is hidden, so it must not be the selected tab.
+const expiryOnIn = (f) => !!(f?.expiry_from || f?.expiry_to);
+const visibleTab = (tab, f) => (tab === ALL_TAB && !expiryOnIn(f) ? 'Blinkit' : tab);
 const shortDate = (iso) => { const d = parseISO(iso); return `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`; };
 
 const seededFiltersFromURL = (params) => {
@@ -306,6 +311,9 @@ export default function GRNList() {
   const [filters, setFilters] = useSessionState('grn.filters', defaultFilters);
   const [sort, setSort] = useSessionState('grn.sort', { key: 'updated_at', dir: 'desc' });
   const [page, setPage] = useSessionState('grn.page', 1);
+  // The view (tab, filters, sort) from before the expiry card was switched
+  // on, restored when it is switched off.
+  const [beforeExpiry, setBeforeExpiry] = useSessionState('grn.beforeExpiry', null);
   const [pageSize, setPageSize] = useState(() => loadPersistedPageSize('grn', 25));
 
   const [items, setItems] = useState([]);
@@ -387,14 +395,18 @@ export default function GRNList() {
   useEffect(() => {
     if (urlHasFilters(searchParams)) {
       const f = seededFiltersFromURL(searchParams);
-      const v = seededVendorTabFromURL(searchParams);
+      const v = visibleTab(seededVendorTabFromURL(searchParams), f);
       setFilters(f);
       setVendorTab(v);
       setPage(1);
       load({ filters: f, vendor: v, page: 1 });
       loadCounts(f);
     } else {
-      load({ filters, vendor: vendorTab, page });
+      // A session left on the All tab with the expiry switch off would select
+      // a hidden tab: land on a vendor tab instead.
+      const v = visibleTab(vendorTab, filters);
+      if (v !== vendorTab) setVendorTab(v);
+      load({ filters, vendor: v, page });
       loadCounts(filters);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -423,7 +435,12 @@ export default function GRNList() {
 
   const setFilter = (k, v) => setFilters(f => ({ ...f, [k]: v }));
   const applySearch = () => { setPage(1); load({ page: 1 }); loadCounts(); };
-  const clearFilters = () => { const f = defaultFilters(); setFilters(f); setPage(1); load({ filters: f, page: 1 }); loadCounts(f); };
+  // Clear while the expiry card is on also switches it off (back to the
+  // earlier tab), so the hidden All tab is never left selected.
+  const clearFilters = () => {
+    if (expiryOnIn(filters)) return exitExpiring({ resetFilters: true });
+    const f = defaultFilters(); setFilters(f); setPage(1); load({ filters: f, page: 1 }); loadCounts(f);
+  };
 
   // The date navigator sets a single appointment day (from = to) and loads
   // immediately — it's a navigation control, not one of the Search-button filters.
@@ -440,14 +457,16 @@ export default function GRNList() {
 
   // Today/Yesterday quick buttons: show ALL POs for that appointment day,
   // ignoring status and any other applied filters (all statuses selected,
-  // city/courier cleared).
+  // city/courier cleared). The expiry switch is a mode, not a filter: it
+  // stays as it is.
   const pickApptDayAllFilters = (iso) => {
     const f = {
+      ...defaultFilters(),
       grn_status:            [...STATUS_MULTI_OPTIONS],
       appointment_date_from: iso,
       appointment_date_to:   iso,
-      city:                  '',
-      courier_id:            '',
+      expiry_from:           filters.expiry_from || '',
+      expiry_to:             filters.expiry_to || '',
     };
     setFilters(f);
     setPage(1);
@@ -455,14 +474,17 @@ export default function GRNList() {
     loadCounts(f);
   };
 
-  // Expiry card click: the All tab, filtered to the POs the card counts --
+  // The expiry card is a switch. On: remember the current view, then show the
+  // (otherwise hidden) All tab filtered to the POs the card counts --
   // expiring in the window, GRN still open (the default status selection is
   // exactly the statuses other than Returned to Vendor / GRN Received) --
-  // soonest expiry first. Other filters are cleared so the total matches.
+  // soonest expiry first, other filters cleared so the total matches.
+  // Off: hide the All tab and go back to the remembered view.
   const expiryFrom = filters.expiry_from || '';
   const expiryTo = filters.expiry_to || '';
-  const expiryFilterOn = !!(expiryFrom || expiryTo);
-  const showExpiring = () => {
+  const expiryOn = expiryOnIn(filters);
+  const enterExpiring = () => {
+    setBeforeExpiry({ vendorTab, filters, sort });
     const today = isoLocal(new Date());
     const f = { ...defaultFilters(), expiry_from: today, expiry_to: addDays(today, EXPIRY_WINDOW_DAYS) };
     const s = { key: 'expiry_or_pickup', dir: 'asc' };
@@ -474,13 +496,22 @@ export default function GRNList() {
     loadCounts(f);
     loadExpiryCount();
   };
-  const clearExpiryFilter = () => {
-    const f = { ...filters, expiry_from: '', expiry_to: '' };
+  const exitExpiring = ({ resetFilters = false } = {}) => {
+    const prev = beforeExpiry || {};
+    const fallbackTab = vendorTabs[0]?.key || 'Blinkit';
+    const prevFilters = { ...defaultFilters(), ...(prev.filters || {}), expiry_from: '', expiry_to: '' };
+    const f = resetFilters ? defaultFilters() : prevFilters;
+    const v = prev.vendorTab && prev.vendorTab !== ALL_TAB ? prev.vendorTab : fallbackTab;
+    const s = prev.sort || { key: 'updated_at', dir: 'desc' };
+    setBeforeExpiry(null);
+    setVendorTab(v);
     setFilters(f);
+    setSort(s);
     setPage(1);
-    load({ filters: f, page: 1 });
+    load({ vendor: v, filters: f, sort: s, page: 1 });
     loadCounts(f);
   };
+  const toggleExpiring = () => (expiryOn ? exitExpiring() : enterExpiring());
 
   const switchTab = (key) => {
     setVendorTab(key);
@@ -641,20 +672,15 @@ export default function GRNList() {
             <h1 className="text-2xl font-bold text-[#003049]">GRN</h1>
             <p className="text-gray-500 text-sm">{total} order{total !== 1 ? 's' : ''} · {vendorTab === ALL_TAB ? 'All vendors' : vendorTab}</p>
           </div>
-          <button
-            type="button"
-            onClick={showExpiring}
-            title={`GRNs still open (not Returned to Vendor or GRN Received) with a PO expiry date in the next ${EXPIRY_WINDOW_DAYS} days, all vendors. Amazon and Flipkart are not included. Click to list them.`}
-            className={`rounded-xl border p-3 flex items-center gap-3 text-left transition-shadow hover:shadow-sm bg-amber-50 border-amber-200 text-amber-700 ${expiryFilterOn ? 'ring-2 ring-amber-400' : ''}`}
-          >
-            <div className="p-1.5 rounded-lg bg-white/70 shadow-sm shrink-0">
-              <CalendarClock size={16} />
-            </div>
-            <div className="min-w-0">
-              <p className="text-lg font-bold leading-none">{expiryCount ?? '—'}</p>
-              <p className="text-xs font-medium opacity-80 mt-1 whitespace-nowrap">GRN expiring in {EXPIRY_WINDOW_DAYS} days</p>
-            </div>
-          </button>
+          <StatCard
+            onClick={toggleExpiring}
+            active={expiryOn}
+            color="red"
+            icon={CalendarClock}
+            value={expiryCount ?? 0}
+            label={`GRN expiring in ${EXPIRY_WINDOW_DAYS} days`}
+            title={`GRNs still open (not Returned to Vendor or GRN Received) with a PO expiry date in the next ${EXPIRY_WINDOW_DAYS} days, all vendors. Amazon and Flipkart are not included. ${expiryOn ? 'Click to go back.' : 'Click to list them.'}`}
+          />
         </div>
         <Button variant="outline" onClick={downloadXLSX} loading={exporting}>
           <Download size={16} />Download XLSX
@@ -662,7 +688,7 @@ export default function GRNList() {
       </div>
 
       <div className="flex gap-1 mb-4 border-b border-gray-200">
-        {[{ key: ALL_TAB, label: 'All' }, ...vendorTabs].map(t => (
+        {[...(expiryOn ? [{ key: ALL_TAB, label: 'All' }] : []), ...vendorTabs].map(t => (
           <button
             key={t.key}
             type="button"
@@ -730,10 +756,10 @@ export default function GRNList() {
             </button>
           );
         })}
-        {expiryFilterOn && (
+        {expiryOn && (
           <span className="inline-flex items-center gap-1 pl-3 pr-1 py-1 rounded-full border border-amber-200 bg-amber-50 text-amber-800 text-sm font-medium">
             Expiring {expiryFrom ? shortDate(expiryFrom) : '…'} – {expiryTo ? shortDate(expiryTo) : '…'}
-            <button type="button" onClick={clearExpiryFilter} title="Clear expiry filter" className="p-0.5 rounded-full hover:bg-amber-100">
+            <button type="button" onClick={() => exitExpiring()} title="Switch off the expiry view" className="p-0.5 rounded-full hover:bg-amber-100">
               <X size={14} />
             </button>
           </span>
