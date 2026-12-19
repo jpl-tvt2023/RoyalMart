@@ -7,11 +7,11 @@ import Button from '../../components/ui/Button';
 import CameraScanner from './CameraScanner';
 import { inputCls, beep, unlockAudio } from './stationHelpers';
 import { getTodayCount, sendScans } from '../../api/station.api';
-import { keyError, articleLabel, packSizeLabel } from '../../utils/barcodeStation';
+import { keyError } from '../../utils/barcodeStation';
 import {
   enqueue, nextBatch, removeSent, loadQueue, saveQueue, ownResend, istDay, rememberAnswers, knownAnswer,
 } from '../../utils/scanQueue';
-import { formatDate, formatDateTime, formatTime } from '../../utils/formatters';
+import { formatDate, formatDateTime, formatTimestamp } from '../../utils/formatters';
 
 // The daily stock count on the public station (migrations 102, 103).
 //
@@ -33,10 +33,9 @@ import { formatDate, formatDateTime, formatTime } from '../../utils/formatters';
 // then ignored for CAMERA_QUIET_MS -- no card flipping, no beeps, no requests.
 //
 // EVERY SCAN VISIBLY LANDS (warehouse feedback, 2026-12-19: a run of "Already
-// scanned" cards looked frozen). The card leads with the scanned key in big
-// digits -- the same ones printed under the barcode -- and this device's time
-// of the scan, flashes briefly on every new card, and says "Again ×N" when one
-// sticker is scanned twice in a row. Every message is a few words, no sentences.
+// scanned" cards looked frozen). The card is five fixed rows -- Barcode No,
+// Scan status, Location, Scanned by, Timestamp -- with no sentences. It flashes briefly on
+// every new card, so a repeat that reads the same still visibly lands.
 //
 // LOCATION COMES FROM THE SCAN (client, 2026-11-27). An entry has no floor, so
 // a pack has none until its first scan, which puts it on the floor picked
@@ -84,31 +83,32 @@ const CARD_STYLE = {
 };
 const LOUDEST = ['error', 'ok', 'info'];
 
-// This device's clock, HH:MM:SS -- the moment THIS scan was shown, so two
-// cards in a row never look the same (warehouse feedback, 2026-12-19).
-const clock = () => new Date().toLocaleTimeString('en-GB', { hour12: false });
+// This device's clock as a full IST timestamp -- the moment THIS scan was
+// shown, for cards the server has not answered (Sending…, errors).
+const clock = () => formatTimestamp(new Date().toISOString());
 
-// Every card carries the key it is about, shown big: the same 8 digits printed
-// under the barcode, so the person can match the card to the sticker in hand.
-function cardFor(result) {
-  // A few words each -- read at a glance mid-scan (warehouse feedback).
+// Every card is the same five rows (warehouse feedback, 2026-12-19):
+//   Barcode No · Scan status · Location · Scanned by · Timestamp
+// `key` is the 8 digits printed under the barcode. Location is the floor name
+// as in the Floors master (it already names the warehouse, e.g. "Panchal
+// Ground Floor"). For a pack already scanned, Location, Scanned by and
+// Timestamp are the day's FIRST scan, so a second person sees where and who
+// got there first. `floorName` is the floor this scan was sent from, for a pack
+// counted now. Cards made on the device (Sending…, errors) set `loc`
+// themselves and leave `by` and `ts` unset: they show the operator and this
+// scan's time.
+function cardFor(result, floorName = null) {
   const key = String(result.key);
   if (result.status === 'unknown') {
-    return { kind: 'error', key, title: 'Not our sticker', detail: 'Keep aside · tell Admin' };
+    return { kind: 'error', key, title: 'Not our sticker — keep aside' };
   }
-  const p = result.pack;
+  const loc = (result.status === 'already_counted' ? result.counted_on : floorName) || null;
+  const by = result.scanned_by || null;
+  const ts = result.scanned_at ? formatTimestamp(result.scanned_at) : null;
   if (result.status === 'already_counted') {
-    // Where, when and by whom the day's FIRST scan was, so a second person
-    // sees who got there first.
-    const first = [result.counted_on, result.scanned_at ? formatTime(result.scanned_at) : null, result.scanned_by]
-      .filter(Boolean).join(' · ');
-    return { kind: 'info', key, title: 'Already scanned', detail: first || null };
+    return { kind: 'info', key, title: 'Already scanned', loc, by, ts };
   }
-  const line = `${articleLabel(p)} · pack of ${packSizeLabel(p)}`;
-  if (result.moved_from) {
-    return { kind: 'ok', key, title: `Counted · moved from ${result.moved_from}`, detail: line };
-  }
-  return { kind: 'ok', key, title: 'Counted', detail: line };
+  return { kind: 'ok', key, title: result.moved_from ? `Counted (moved from ${result.moved_from})` : 'Counted', loc, by, ts };
 }
 
 export default function StockCountPanel({ operator, floors }) {
@@ -133,10 +133,6 @@ export default function StockCountPanel({ operator, floors }) {
   const knownRef = useRef(new Map());
   // key -> when the camera last showed a card for it (CAMERA_QUIET_MS).
   const shownRef = useRef(new Map());
-  // The key on the card now and how many scans in a row it has had, for the
-  // "Again ×N" badge. `wait`: the card is "Sending…", whose answer
-  // for the same key is that scan's result, not a new scan.
-  const lastShownRef = useRef({ key: null, times: 0, wait: false });
   const cardSeqRef = useRef(0);
   const lastProgressRef = useRef(0);
   const progressTimerRef = useRef(null);
@@ -150,14 +146,10 @@ export default function StockCountPanel({ operator, floors }) {
   // its flash, so every scan visibly lands even when the text is the same.
   const stamp = (c) => ({ ...c, at: clock(), id: `${c.key || '-'}:${++cardSeqRef.current}` });
 
-  // Puts a card up as the result card, counting repeat scans of one sticker.
+  // Puts a card up as the result card.
   const showCard = (c) => {
-    const last = lastShownRef.current;
-    let times = 1;
-    if (c.key && c.key === last.key) times = last.wait ? last.times : last.times + 1;
-    lastShownRef.current = { key: c.key || null, times, wait: c.kind === 'wait' };
     const shown = c.id ? c : stamp(c);
-    setCard({ ...shown, times });
+    setCard(shown);
     return shown;
   };
 
@@ -195,7 +187,7 @@ export default function StockCountPanel({ operator, floors }) {
       // back already_counted by this very operator: that is this scan, Counted.
       const retried = retriedRef.current;
       const cards = res.results.map((r) => stamp(
-        cardFor(ownResend(r, batch.operator, retried) ? { ...r, status: 'counted' } : r),
+        cardFor(ownResend(r, batch.operator, retried) ? { ...r, status: 'counted' } : r, res.floor?.name),
       ));
       for (const k of batch.keys) retried.delete(String(k));
       // The answers cannot change until midnight: remember them, so these keys
@@ -292,7 +284,7 @@ export default function StockCountPanel({ operator, floors }) {
     }
     const err = keyError(key);
     if (err) {
-      showCard({ kind: 'error', key: key.slice(0, 24), title: 'Not a sticker', detail: 'Need 8 digits' });
+      showCard({ kind: 'error', key: key.slice(0, 24), title: 'Not a sticker — need 8 digits', loc: floor.name });
       beep('error');
       return;
     }
@@ -308,14 +300,17 @@ export default function StockCountPanel({ operator, floors }) {
     const { queue, added } = enqueue(queueRef.current, { floor_id: floor.id, operator, key });
     if (!added) {
       if (cameraQuiet(key, source)) return;
-      showCard({ kind: 'info', key, title: 'Already scanned', detail: 'Waiting to send' });
+      // The floor it was queued on, which may not be the one picked now.
+      const queued = queueRef.current.find((q) => q.key === key);
+      const qFloor = floors.find((f) => f.id === queued?.floor_id) || floor;
+      showCard({ kind: 'info', key, title: 'Already scanned (waiting to send)', loc: qFloor?.name });
       beep('info');
       return;
     }
     // A new read: mark it shown, so the camera's next reads of it stay quiet.
     if (source === 'camera') shownRef.current.set(key, Date.now());
     setQueue(queue);
-    showCard({ kind: 'wait', key, title: 'Sending…' });
+    showCard({ kind: 'wait', key, title: 'Sending…', loc: floor.name });
     flushRef.current();
   };
 
@@ -416,21 +411,18 @@ export default function StockCountPanel({ operator, floors }) {
         {card && (
           <div key={card.id} className={`animate-scan-flash flex items-start gap-3 rounded-xl border-2 p-4 ${style.cls}`} role="status" aria-live="polite">
             <CardIcon size={28} className={`shrink-0 ${card.kind === 'wait' ? 'animate-spin' : ''}`} />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 mb-1">
-                <p className="font-mono text-2xl font-bold tracking-widest break-all">{card.key || '—'}</p>
-                <p className="flex items-center gap-2 text-xs tabular-nums opacity-80">
-                  {card.times > 1 && (
-                    <span className="rounded-full bg-[#003049] px-2 py-0.5 font-semibold text-white">
-                      Again ×{card.times}
-                    </span>
-                  )}
-                  {card.at}
-                </p>
-              </div>
-              <p className="text-lg font-semibold leading-tight">{card.title}</p>
-              {card.detail && <p className="text-sm mt-1 break-words">{card.detail}</p>}
-            </div>
+            <dl className="min-w-0 flex-1 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1">
+              <dt className="text-sm opacity-75">Barcode No</dt>
+              <dd className="font-mono text-2xl font-bold tracking-widest break-all">{card.key || '—'}</dd>
+              <dt className="text-sm opacity-75">Scan status</dt>
+              <dd className="text-lg font-semibold leading-tight">{card.title}</dd>
+              <dt className="text-sm opacity-75">Location</dt>
+              <dd className="text-sm font-medium break-words">{card.loc || '—'}</dd>
+              <dt className="text-sm opacity-75">Scanned by</dt>
+              <dd className="text-sm font-medium break-words">{card.by || operator || '—'}</dd>
+              <dt className="text-sm opacity-75">Timestamp</dt>
+              <dd className="text-sm font-medium tabular-nums">{card.ts || card.at}</dd>
+            </dl>
           </div>
         )}
 
