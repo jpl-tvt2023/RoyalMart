@@ -561,4 +561,4 @@ async function partyNames(req, res, next) {
   } catch (err) { next(err); }
 }
 
-module.exports = { parsePreview, list, getOne, create, update, remove, restore, statusCountsByVendor, partyNames, buildPagination, buildOrderBy };
+module.exports = { parsePreview, list, getOne, create, update, remove, restore, statusCountsByVendor, partyNames, buildPagination, buildOrderBy, PICKUP_DATE_VENDORS };

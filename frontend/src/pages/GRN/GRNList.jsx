@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import * as XLSX from 'xlsx';
-import { ArrowUp, ArrowDown, ArrowUpDown, Download, Save, X, ChevronDown, ChevronLeft, ChevronRight, Calendar as CalendarIcon } from 'lucide-react';
+import { ArrowUp, ArrowDown, ArrowUpDown, Download, Save, X, ChevronDown, ChevronLeft, ChevronRight, Calendar as CalendarIcon, CalendarClock } from 'lucide-react';
 import toast from 'react-hot-toast';
 import AppShell from '../../components/layout/AppShell';
 import Button from '../../components/ui/Button';
@@ -10,7 +10,7 @@ import Legend from '../../components/ui/Legend';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import Pagination, { loadPersistedPageSize, persistPageSize } from '../../components/ui/Pagination';
 import { useSessionState } from '../../hooks/useSessionState';
-import { listOrderSummary, updateOrderSummary, getGrnAppointmentCounts, getOrderSummaryCountsByVendor } from '../../api/orderSummary.api';
+import { listOrderSummary, updateOrderSummary, getGrnAppointmentCounts, getOrderSummaryCountsByVendor, getGrnExpiryCount } from '../../api/orderSummary.api';
 import { listVendors } from '../../api/vendors.api';
 import { listCities } from '../../api/cities.api';
 import { listCouriers } from '../../api/couriers.api';
@@ -87,8 +87,18 @@ const defaultFilters = () => {
     appointment_date_to:    '',
     city:                   '',
     courier_id:             '',
+    // Set only by the expiry card (no inputs of their own): an expiry-date
+    // window, shown as a dismissible chip above the table.
+    expiry_from:            '',
+    expiry_to:              '',
   };
 };
+
+// The "All" vendor tab: every active vendor in one table.
+const ALL_TAB = 'All';
+// Expiry card window: today through today+7, inclusive.
+const EXPIRY_WINDOW_DAYS = 7;
+const shortDate = (iso) => { const d = parseISO(iso); return `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`; };
 
 const seededFiltersFromURL = (params) => {
   const base = defaultFilters();
@@ -133,11 +143,12 @@ const buildColumns = (vendorTab) => [
   { key: 'computed_grn_status', label: 'Status' },
   { key: 'courier_name',        label: 'Courier' },
   { key: 'po_id',               label: 'PO ID' },
+  ...(vendorTab === ALL_TAB ? [{ key: 'vendor', label: 'Vendor' }] : []),
   { key: 'vendor_po_id',        label: 'PO Number' },
   { key: 'total_qty',           label: 'PO Qty' },
   { key: 'city',                label: 'City' },
   ...(DELIVERY_CODE_VENDORS.includes(vendorTab) ? [{ key: 'delivery_code', label: 'Delivery Code' }] : []),
-  { key: 'expiry_or_pickup',    label: usesPickupDate(vendorTab) ? 'Pickup Date' : 'Expiry Date' },
+  { key: 'expiry_or_pickup',    label: vendorTab === ALL_TAB ? 'Expiry / Pickup Date' : usesPickupDate(vendorTab) ? 'Pickup Date' : 'Expiry Date' },
   { key: 'grn_date',            label: 'GRN Date' },
   { key: 'grn_qty',             label: 'GRN Qty' },
   { key: 'grn_number',          label: 'GRN Number' },
@@ -301,6 +312,7 @@ export default function GRNList() {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [vendorCounts, setVendorCounts] = useState({});
+  const [expiryCount, setExpiryCount] = useState(null);
 
   const [cities, setCities] = useState([]);
   const [couriers, setCouriers] = useState([]);
@@ -356,6 +368,16 @@ export default function GRNList() {
       .catch(() => {});
   }, [filters]);
 
+  // Expiry card: open GRNs, all vendors, expiring today through today+7.
+  // Independent of the page's filters.
+  const loadExpiryCount = useCallback(() => {
+    const today = isoLocal(new Date());
+    getGrnExpiryCount(today, addDays(today, EXPIRY_WINDOW_DAYS))
+      .then(res => setExpiryCount(Number(res.count) || 0))
+      .catch(() => {});
+  }, []);
+  useEffect(() => { loadExpiryCount(); }, [loadExpiryCount]);
+
   // Load on mount and whenever the URL (navigation) changes. Editing filter inputs
   // does NOT fetch — only an explicit action (Search/Clear/tab/sort/pagination)
   // does. We pass the seeded values as overrides so the fetch doesn't race the
@@ -385,7 +407,7 @@ export default function GRNList() {
         setVendorTabs(active);
         // Reconcile the current tab against the loaded vendor list (e.g. a stale
         // URL vendor) by falling back to the first available vendor.
-        setVendorTab(curr => (active.some(t => t.key === curr) ? curr : (active[0]?.key || curr)));
+        setVendorTab(curr => (curr === ALL_TAB || active.some(t => t.key === curr) ? curr : (active[0]?.key || curr)));
       })
       .catch(() => {});
     listCities()
@@ -427,6 +449,33 @@ export default function GRNList() {
       city:                  '',
       courier_id:            '',
     };
+    setFilters(f);
+    setPage(1);
+    load({ filters: f, page: 1 });
+    loadCounts(f);
+  };
+
+  // Expiry card click: the All tab, filtered to the POs the card counts --
+  // expiring in the window, GRN still open (the default status selection is
+  // exactly the statuses other than Returned to Vendor / GRN Received) --
+  // soonest expiry first. Other filters are cleared so the total matches.
+  const expiryFrom = filters.expiry_from || '';
+  const expiryTo = filters.expiry_to || '';
+  const expiryFilterOn = !!(expiryFrom || expiryTo);
+  const showExpiring = () => {
+    const today = isoLocal(new Date());
+    const f = { ...defaultFilters(), expiry_from: today, expiry_to: addDays(today, EXPIRY_WINDOW_DAYS) };
+    const s = { key: 'expiry_or_pickup', dir: 'asc' };
+    setVendorTab(ALL_TAB);
+    setFilters(f);
+    setSort(s);
+    setPage(1);
+    load({ vendor: ALL_TAB, filters: f, sort: s, page: 1 });
+    loadCounts(f);
+    loadExpiryCount();
+  };
+  const clearExpiryFilter = () => {
+    const f = { ...filters, expiry_from: '', expiry_to: '' };
     setFilters(f);
     setPage(1);
     load({ filters: f, page: 1 });
@@ -535,6 +584,7 @@ export default function GRNList() {
       toast.success(`Saved ${po.po_id}`);
       cancelEdit(po.po_id);
       load();
+      loadExpiryCount();
     } catch (err) {
       toast.error(err.response?.data?.message || 'Save failed');
     } finally { setSavingId(null); }
@@ -586,9 +636,25 @@ export default function GRNList() {
   return (
     <AppShell>
       <div className="flex items-center justify-between mb-4 flex-wrap gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-[#003049]">GRN</h1>
-          <p className="text-gray-500 text-sm">{total} order{total !== 1 ? 's' : ''} · {vendorTab}</p>
+        <div className="flex items-center gap-4 flex-wrap">
+          <div>
+            <h1 className="text-2xl font-bold text-[#003049]">GRN</h1>
+            <p className="text-gray-500 text-sm">{total} order{total !== 1 ? 's' : ''} · {vendorTab === ALL_TAB ? 'All vendors' : vendorTab}</p>
+          </div>
+          <button
+            type="button"
+            onClick={showExpiring}
+            title={`GRNs still open (not Returned to Vendor or GRN Received) with a PO expiry date in the next ${EXPIRY_WINDOW_DAYS} days, all vendors. Amazon and Flipkart are not included. Click to list them.`}
+            className={`rounded-xl border p-3 flex items-center gap-3 text-left transition-shadow hover:shadow-sm bg-amber-50 border-amber-200 text-amber-700 ${expiryFilterOn ? 'ring-2 ring-amber-400' : ''}`}
+          >
+            <div className="p-1.5 rounded-lg bg-white/70 shadow-sm shrink-0">
+              <CalendarClock size={16} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-lg font-bold leading-none">{expiryCount ?? '—'}</p>
+              <p className="text-xs font-medium opacity-80 mt-1 whitespace-nowrap">GRN expiring in {EXPIRY_WINDOW_DAYS} days</p>
+            </div>
+          </button>
         </div>
         <Button variant="outline" onClick={downloadXLSX} loading={exporting}>
           <Download size={16} />Download XLSX
@@ -596,14 +662,16 @@ export default function GRNList() {
       </div>
 
       <div className="flex gap-1 mb-4 border-b border-gray-200">
-        {vendorTabs.map(t => (
+        {[{ key: ALL_TAB, label: 'All' }, ...vendorTabs].map(t => (
           <button
             key={t.key}
             type="button"
             onClick={() => switchTab(t.key)}
             className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${vendorTab === t.key ? 'border-[#c1121f] text-[#c1121f]' : 'border-transparent text-gray-500 hover:text-[#003049]'}`}
           >
-            {t.label} <span className="ml-1 text-gray-400">({vendorCounts[t.key] ?? 0})</span>
+            {t.label} <span className="ml-1 text-gray-400">({t.key === ALL_TAB
+              ? vendorTabs.reduce((sum, v) => sum + (vendorCounts[v.key] ?? 0), 0)
+              : (vendorCounts[t.key] ?? 0)})</span>
           </button>
         ))}
       </div>
@@ -645,7 +713,7 @@ export default function GRNList() {
       </div>
 
       <div className="mb-2 flex items-center gap-2 flex-wrap">
-        <AppointmentDateNav vendor={vendorTab} value={apptValue} onPick={pickAppointmentDay} />
+        <AppointmentDateNav vendor={vendorTab === ALL_TAB ? '' : vendorTab} value={apptValue} onPick={pickAppointmentDay} />
         {[
           { label: 'Today', iso: isoLocal(new Date()) },
           { label: 'Yesterday', iso: addDays(isoLocal(new Date()), -1) },
@@ -662,6 +730,14 @@ export default function GRNList() {
             </button>
           );
         })}
+        {expiryFilterOn && (
+          <span className="inline-flex items-center gap-1 pl-3 pr-1 py-1 rounded-full border border-amber-200 bg-amber-50 text-amber-800 text-sm font-medium">
+            Expiring {expiryFrom ? shortDate(expiryFrom) : '…'} – {expiryTo ? shortDate(expiryTo) : '…'}
+            <button type="button" onClick={clearExpiryFilter} title="Clear expiry filter" className="p-0.5 rounded-full hover:bg-amber-100">
+              <X size={14} />
+            </button>
+          </span>
+        )}
       </div>
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
@@ -812,6 +888,8 @@ export default function GRNList() {
                           return <td key={col.key} className="px-3 py-2 font-semibold text-gray-800">{po.total_qty ?? 0}</td>;
                         case 'city':
                           return <td key={col.key} className="px-3 py-2 text-gray-600 whitespace-nowrap">{po.city || '—'}</td>;
+                        case 'vendor':
+                          return <td key={col.key} className="px-3 py-2 text-gray-700 whitespace-nowrap">{po.vendor || '—'}</td>;
                         case 'delivery_code':
                           return (
                             <td key={col.key} className="px-3 py-2">
