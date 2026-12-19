@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import AppShell from '../components/layout/AppShell';
 import Legend from '../components/ui/Legend';
+import StatCard from '../components/ui/StatCard';
 import { listPOs, getPoStatusCountsByVendor } from '../api/marketplacePO.api';
 import { listOrderSummary, getGrnAppointmentsByDate, getOrderSummaryCountsByPoc } from '../api/orderSummary.api';
 import { listVendors } from '../api/vendors.api';
@@ -50,30 +51,6 @@ const THRESHOLD_LEGEND = [
   { swatch: 'bg-yellow-200',   label: 'Warning — building up' },
   { swatch: 'bg-red-200',      label: 'High — needs attention' },
 ];
-
-function StatCard({ to, label, value, icon: Icon, color }) {
-  const colors = {
-    navy:    'bg-[#003049]/5 border-[#003049]/20 text-[#003049]',
-    darkRed: 'bg-red-100 border-red-300 text-red-800',
-    red:     'bg-red-50 border-red-200 text-red-700',
-    amber:   'bg-amber-50 border-amber-200 text-amber-700',
-    yellow:  'bg-yellow-50 border-yellow-200 text-yellow-800',
-  };
-  return (
-    <Link
-      to={to}
-      className={`rounded-xl border p-3 flex items-center gap-3 transition-shadow hover:shadow-sm ${colors[color] || colors.navy}`}
-    >
-      <div className="p-1.5 rounded-lg bg-white/70 shadow-sm shrink-0">
-        <Icon size={16} />
-      </div>
-      <div className="min-w-0">
-        <p className="text-lg font-bold leading-none">{value}</p>
-        <p className="text-xs font-medium opacity-80 mt-1 truncate">{label}</p>
-      </div>
-    </Link>
-  );
-}
 
 function GrnAppointmentTable({ title, date, rows, navigate, vendors }) {
   const byVendor = Object.fromEntries((rows || []).map(r => [r.vendor, r]));
