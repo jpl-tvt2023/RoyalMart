@@ -1,6 +1,6 @@
 const express = require('express');
 const auth = require('../middleware/auth');
-const { allowRoles, ALL_ROLES } = require('../middleware/rbac');
+const { requirePage } = require('../middleware/rbac');
 const { MAX_UPLOAD_BYTES, TOO_BIG } = require('../services/billFiles.service');
 const c = require('../controllers/billFiles.controller');
 
@@ -8,8 +8,9 @@ const c = require('../controllers/billFiles.controller');
 // page and outbound POs: every logged-in user can read and write, and every
 // change is audited.
 const router = express.Router();
-const canView = allowRoles(...ALL_ROLES);
-const canEdit = allowRoles(...ALL_ROLES);
+// Bills sit on receipts (Outbound POs) and on challans (Stitching): either page will do.
+const canView = requirePage(['outbound_pos', 'stitching'], 'view');
+const canEdit = requirePage(['outbound_pos', 'stitching'], 'edit');
 
 // The file is the request body -- not JSON, so the app's 256 KB JSON limit
 // never applies to it.

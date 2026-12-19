@@ -1,10 +1,10 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
-const { allowRoles, ALL_ROLES } = require('../middleware/rbac');
+const { requirePage } = require('../middleware/rbac');
 const c = require('../controllers/procurement.controller');
 
-const canView  = allowRoles(...ALL_ROLES);
-const canWrite = allowRoles(...ALL_ROLES);
+const canView  = requirePage('procurement', 'view');
+const canWrite = requirePage('procurement', 'edit');
 
 router.get('/defaults',       auth, canView,  c.getDefaults);
 router.get('/requirements',   auth, canView,  c.getRequirements);

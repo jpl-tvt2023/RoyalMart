@@ -1,6 +1,6 @@
 const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
-const { userHasRole } = require('../services/userRoles.service');
+const { userHasRole, userIsActive, INACTIVE_USER } = require('../services/userRoles.service');
 const { isValidDateString } = require('../utils/dateValidation');
 const { buildPagination, buildOrderBy } = require('./marketplacePO.controller');
 const {
@@ -276,6 +276,9 @@ async function update(req, res, next) {
         const uid = req.body.checked_by == null || req.body.checked_by === '' ? null : Number(req.body.checked_by);
         if (uid != null && uid !== current.checked_by && !(await userHasRole(uid, 'Warehouse_POC'))) {
           throw bad('Checked Warehouse POC must be a user tagged Warehouse_POC');
+        }
+        if (uid != null && uid !== current.checked_by && !(await userIsActive(uid))) {
+          throw bad(INACTIVE_USER);
         }
         row.checked_by = uid;
       }

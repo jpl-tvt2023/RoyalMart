@@ -1,10 +1,10 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
-const { allowRoles, ALL_ROLES } = require('../middleware/rbac');
+const { requirePage } = require('../middleware/rbac');
 const c = require('../controllers/balajiBuilty.controller');
 
-const canView  = allowRoles(...ALL_ROLES);
-const canWrite = allowRoles(...ALL_ROLES);
+const canView  = requirePage('balaji_builty', 'view');
+const canWrite = requirePage('balaji_builty', 'edit');
 
 // Literal segments before /:id -- express 5 matches in order.
 router.get('/',        auth, canView,  c.list);
