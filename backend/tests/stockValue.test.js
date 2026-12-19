@@ -14,7 +14,11 @@ const { RATE_DECIMALS, RATE_MAX } = require('../src/services/stockRates.service'
 //   A pack's warehouse is its floor's. Value = pieces x rate in force. A never
 //   scanned sticker is in no figure. No rate = packs counted, no value. A floor
 //   with no warehouse is its own group, never dropped.
-//   Rupees are Admin/Owner only.
+//   A past day holds every pack seen on or before it AND on or after it -- one
+//   the scanner missed that day counts, in the warehouse it turned up in next
+//   (2026-12-20).
+//   The Stock Value page is grantable (111); rupees -- rates, values, totals --
+//   are Admin/Owner only, never sent to anyone else.
 // Messages are asserted verbatim where src/utils/stockRates.js mirrors them.
 
 let adminToken;
@@ -133,8 +137,15 @@ afterAll(async () => {
   await db.execute({ sql: 'DELETE FROM packaging_raw_materials WHERE id IN (?, ?, ?)', args: [fx.socksId, fx.boxId, fx.noRateId] });
   await db.execute("DELETE FROM floors WHERE name LIKE 'SV %'");
   await db.execute({ sql: 'DELETE FROM warehouses WHERE id = ?', args: [fx.swastik] });
-  await db.execute({ sql: 'DELETE FROM user_roles WHERE user_id = ?', args: [fx.employeeId] });
-  await db.execute({ sql: 'DELETE FROM users WHERE id = ?', args: [fx.employeeId] });
+  for (const id of [fx.employeeId, fx.viewerId].filter(Boolean)) {
+    await db.execute({ sql: 'DELETE FROM user_roles WHERE user_id = ?', args: [id] });
+    await db.execute({ sql: 'DELETE FROM users WHERE id = ?', args: [id] });
+  }
+  if (fx.viewerRole) {
+    await db.execute({ sql: 'DELETE FROM user_roles WHERE role = ?', args: [fx.viewerRole] });
+    await db.execute({ sql: 'DELETE FROM role_permissions WHERE role = ?', args: [fx.viewerRole] });
+    await db.execute({ sql: 'DELETE FROM roles WHERE name = ?', args: [fx.viewerRole] });
+  }
 });
 
 describe('Stock rates — the rate card', () => {
@@ -271,7 +282,7 @@ describe('Floors belong to a warehouse', () => {
 });
 
 describe('Stock value', () => {
-  test('rupees are Admin/Owner only', async () => {
+  test('the Stock Value page: an Employee is not given it by default, a station token never', async () => {
     expect((await value({}, asEmployee)).status).toBe(403);
     expect((await value({}, asStation)).status).toBe(401);
   });
@@ -279,7 +290,7 @@ describe('Stock value', () => {
   test('before any scan nothing is in stock -- stickers alone are worth nothing', async () => {
     const res = await value();
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ date: fx.today, live: true, rows: [] });
+    expect(res.body).toMatchObject({ date: fx.today, live: true, priced: true, days: [], rows: [] });
     expect(res.body.totals).toEqual({ packs: 0, value: 0, missing_rate_articles: 0, missing_rate_packs: 0, no_warehouse_packs: 0 });
   });
 
@@ -330,5 +341,70 @@ describe('Stock value', () => {
     const none = await value({ date: '2001-01-01' });
     expect(none.status).toBe(400);
     expect(none.body.message).toBe('No count on that day');
+  });
+
+  test('a pack missed on a day but seen before and after it counts that day -- where it turned up next', async () => {
+    // Midnight: day 1 is now two days ago, and today's scans (socks 0 in
+    // Swastik, box 1 in Panchal) are yesterday's -- day 2. Day 2 missed
+    // socks 1 (Panchal on day 1), box 0 (Swastik on day 1) and the tape.
+    await nextDay();
+    fx.twoDaysAgo = await sqlDate("date('now', '+5 hours', '+30 minutes', '-2 days')");
+    const before = await value({ date: fx.yesterday });
+    expect(before.body.days).toEqual([fx.yesterday, fx.twoDaysAgo]);
+    expect(valueRow(before.body, fx.swastik, fx.socksId)).toMatchObject({ packs: 1 });
+    expect(valueRow(before.body, fx.panchal, fx.boxId)).toMatchObject({ packs: 1 });
+    expect(before.body.totals.packs).toBe(2);
+
+    // Today socks 1 turns up in SWASTIK and box 0 in PANCHAL -- each the other
+    // warehouse from where day 1 saw it. The tape never turns up.
+    await scan(fx.floorB, [fx.socks[1]]);
+    await scan(fx.floorA, [fx.box[0]]);
+    const after = await value({ date: fx.yesterday });
+    expect(after.status).toBe(200);
+    // Day 2 holds them now, where they turned up next. Socks at day 2's rate
+    // (200 a dozen, uploaded yesterday); boxes had no rate yet.
+    expect(valueRow(after.body, fx.swastik, fx.socksId)).toMatchObject({ packs: 2, qty: 10, rate: 200, value: 2000 });
+    expect(valueRow(after.body, fx.panchal, fx.socksId)).toBeUndefined();
+    expect(valueRow(after.body, fx.panchal, fx.boxId)).toMatchObject({ packs: 2, qty: 200, rate: null, value: null });
+    expect(valueRow(after.body, fx.swastik, fx.boxId)).toBeUndefined();
+    // The tape, last seen on day 1, went Out on day 2.
+    expect(valueRow(after.body, null, fx.noRateId)).toBeUndefined();
+    expect(after.body.totals).toEqual({ packs: 4, value: 2000, missing_rate_articles: 1, missing_rate_packs: 2, no_warehouse_packs: 0 });
+
+    // Day 1 is unchanged: what was scanned on it, where it was scanned.
+    const day1 = await value({ date: fx.twoDaysAgo });
+    expect(valueRow(day1.body, fx.panchal, fx.socksId)).toMatchObject({ packs: 2 });
+    expect(valueRow(day1.body, fx.swastik, fx.boxId)).toMatchObject({ packs: 1 });
+    expect(valueRow(day1.body, null, fx.noRateId)).toMatchObject({ packs: 1 });
+  });
+
+  test('a role given Stock Value sees packs and quantity -- never a rupee', async () => {
+    fx.viewerRole = `SV Viewer ${uidCounter++}`;
+    const made = await asAdmin(request(app).post('/api/roles')).send({ name: fx.viewerRole });
+    expect(made.status).toBe(201);
+    const set = await asAdmin(request(app).put(`/api/roles/${made.body.id}/permissions`)).send({ pages: { stock_value: 'view' } });
+    expect(set.status).toBe(200);
+    const username = `sv-viewer-${uid()}`;
+    fx.viewerId = await insertId(
+      'INSERT INTO users (name, username, email, password_hash, is_first_login) VALUES (?, ?, ?, ?, 0) RETURNING id',
+      ['SV Viewer', username, `${username}@x.com`, bcrypt.hashSync('Viewer#Pass1', 4)],
+    );
+    await db.execute({ sql: 'INSERT INTO user_roles (user_id, role) VALUES (?, ?)', args: [fx.viewerId, fx.viewerRole] });
+    const token = (await request(app).post('/api/auth/login').send({ username, password: 'Viewer#Pass1' })).body.accessToken;
+    const asViewer = (r) => r.set('Authorization', `Bearer ${token}`);
+
+    for (const query of [{}, { date: fx.yesterday }]) {
+      const [mine, admins] = await Promise.all([value(query, asViewer), value(query)]);
+      expect(mine.status).toBe(200);
+      expect(mine.body).toMatchObject({ date: admins.body.date, live: admins.body.live, days: admins.body.days, priced: false });
+      expect(mine.body).not.toHaveProperty('totals');
+      // Same packs and quantity, row for row -- minus the rupees.
+      expect(mine.body.rows).toEqual(admins.body.rows.map(({ rate, rate_date, value: v, ...rest }) => rest));
+      expect(mine.body.warehouses).toEqual(admins.body.warehouses.map((w) => ({ warehouse_id: w.warehouse_id, warehouse_name: w.warehouse_name })));
+      expect(JSON.stringify(mine.body)).not.toMatch(/rate|value|missing/);
+    }
+    // Current stock is a page of its own: not given, not reached.
+    expect((await asViewer(request(app).get('/api/stock/summary'))).status).toBe(403);
+    expect((await asViewer(request(app).get('/api/stock-rates'))).status).toBe(403);
   });
 });

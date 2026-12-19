@@ -129,8 +129,9 @@ export const NAV = [
   },
   {
     // Barcode Station stock (102, 109): what the daily counts found, and what
-    // it is worth. Stock Rates is Admin/Owner only, so Employees see just
-    // Current Stock here.
+    // it is worth. Current Stock opens on either of its pages (Current stock,
+    // Stock value -- the rupees on it are Admin/Owner only). Stock Rates is
+    // Admin/Owner only.
     label: 'Stocks',
     icon: Warehouse,
     children: [
@@ -138,8 +139,8 @@ export const NAV = [
         label: 'Current Stock',
         path: '/stock',
         icon: Boxes,
-        description: 'Stickered stock from the daily counts',
-        page: PAGE.STOCK,
+        description: 'Stickered stock from the daily counts, today or on any past day',
+        page: [PAGE.STOCK, PAGE.STOCK_VALUE],
       },
       {
         label: 'Stock Rates',

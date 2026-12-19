@@ -86,7 +86,7 @@ export default function OutboundPODetail() {
   // Bumped whenever the PO reloads or a receipt's bills change, so the Bills
   // panel below re-reads its lots.
   const [billsKey, setBillsKey] = useState(0);
-  // The panel's fresh counts, onto the receipts table's paperclips -- a bill
+  // The panel's fresh counts, onto the receipts table's bill buttons -- a bill
   // shared or removed there may be on receipts listed above.
   const receiptBillCounts = useCallback((lots) => {
     const n = new Map(lots.filter((l) => l.src === 'receipt').map((l) => [l.id, l.bill_file_count]));

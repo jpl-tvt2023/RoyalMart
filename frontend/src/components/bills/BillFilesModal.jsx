@@ -20,9 +20,10 @@ const kindWord = (src) => (src === 'receipt' ? 'receipt' : 'challan');
  * adds more -- a picked file, a photo taken with the camera, or a bill already
  * on another lot of the same kind on this PO.
  *
- * One bill may cover several lots of one kind on one PO. New bills go on every
- * lot ticked under "also covers"; `also` lots start ticked (the challan's
- * other lines). Each bill lists the other lots it is on.
+ * One bill may cover several receipts of one PO, or several challans sent out
+ * of the same lot (client, 2026-12-20). New bills go on every lot ticked under
+ * "also covers"; `also` lots start ticked (the challan's other lines). Each
+ * bill lists the other lots it is on. On a phone the window is a bottom sheet.
  * onCount(n) is told how many bills the lot has after each change.
  */
 export default function BillFilesModal({ src, id, poId, title, also = [], readOnly = false, onCount, onClose }) {
@@ -145,7 +146,7 @@ export default function BillFilesModal({ src, id, poId, title, also = [], readOn
 
   return (
     <>
-      <Modal isOpen onClose={onClose} title={title || 'Bills'} size="lg">
+      <Modal isOpen onClose={onClose} title={title || 'Bills'} size="lg" sheet>
         {!readOnly && (
           <div className="mb-4 space-y-3">
             <BillAddButtons onFiles={add} disabled={full} />
@@ -165,8 +166,8 @@ export default function BillFilesModal({ src, id, poId, title, also = [], readOn
             )}
             {poId && (
               <div>
-                <button type="button" onClick={() => setExisting((o) => !o)} className="inline-flex items-center gap-1.5 text-sm text-[#003049] hover:underline">
-                  <Link2 size={14} /> {existing ? 'Hide' : 'Attach an existing bill'} from this PO
+                <button type="button" onClick={() => setExisting((o) => !o)} className="inline-flex items-center gap-1.5 pointer-coarse:py-2 text-sm text-[#003049] hover:underline">
+                  <Link2 size={14} /> {existing ? 'Hide bills' : 'Attach an existing bill'} from {src === 'receipt' ? 'this PO' : 'this lot\'s other challans'}
                 </button>
                 {existing && (
                   <div className="mt-2">
@@ -201,10 +202,10 @@ export default function BillFilesModal({ src, id, poId, title, also = [], readOn
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   {busyId === f.id && <Loader2 size={16} className="animate-spin text-gray-400" />}
-                  <button type="button" title="Open" onClick={() => view(f)} disabled={busyId === f.id} className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 hover:text-[#003049]"><Eye size={16} /></button>
-                  <button type="button" title="Download" onClick={() => download(f)} disabled={busyId === f.id} className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 hover:text-[#003049]"><Download size={16} /></button>
+                  <button type="button" title="Open" onClick={() => view(f)} disabled={busyId === f.id} className="p-1.5 pointer-coarse:p-2.5 rounded-lg text-gray-500 hover:bg-gray-100 hover:text-[#003049]"><Eye size={16} /></button>
+                  <button type="button" title="Download" onClick={() => download(f)} disabled={busyId === f.id} className="p-1.5 pointer-coarse:p-2.5 rounded-lg text-gray-500 hover:bg-gray-100 hover:text-[#003049]"><Download size={16} /></button>
                   {!readOnly && (
-                    <button type="button" title="Remove" onClick={() => askRemove(f)} disabled={busyId === f.id} className="p-1.5 rounded-lg text-gray-500 hover:bg-red-50 hover:text-red-600"><Trash2 size={16} /></button>
+                    <button type="button" title="Remove" onClick={() => askRemove(f)} disabled={busyId === f.id} className="p-1.5 pointer-coarse:p-2.5 rounded-lg text-gray-500 hover:bg-red-50 hover:text-red-600"><Trash2 size={16} /></button>
                   )}
                 </div>
               </li>
@@ -225,7 +226,7 @@ export default function BillFilesModal({ src, id, poId, title, also = [], readOn
 
       {/* A shared bill: off this lot only, or off every lot of the PO it is on. */}
       {removing && (
-        <Modal isOpen onClose={() => setRemoving(null)} title="Remove a shared bill" size="md">
+        <Modal isOpen onClose={() => setRemoving(null)} title="Remove a shared bill" size="md" sheet>
           <p className="text-sm text-gray-600 mb-2">
             <span className="font-medium text-[#003049]">{removing.name}</span> is on {removing.also_on.length + 1} {kindWord(src)}s of this PO:
           </p>
@@ -233,7 +234,7 @@ export default function BillFilesModal({ src, id, poId, title, also = [], readOn
             <li>this one</li>
             {removing.also_on.map((o) => <li key={`${o.src}:${o.ref_id}`}>{o.label}</li>)}
           </ul>
-          <div className="flex flex-wrap justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2 max-sm:flex-col-reverse max-sm:[&>button]:h-11">
             <Button type="button" variant="ghost" onClick={() => setRemoving(null)}>Cancel</Button>
             <Button type="button" variant="outline" onClick={() => doRemove(removing, false)}>Only this {kindWord(src)}</Button>
             <Button type="button" variant="danger" onClick={() => doRemove(removing, true)}>Every {kindWord(src)} on this PO</Button>

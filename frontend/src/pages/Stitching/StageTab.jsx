@@ -30,11 +30,9 @@ import BillFilesCell from '../../components/bills/BillFilesCell';
 import { useRBAC } from '../../hooks/useRBAC';
 import { PAGE } from '../../utils/permissions';
 
-// The bills dialog's title for a lot: a receipt by its Incoming No (the
-// vendor's bill), a challan by its number and party (the job-work bill).
-const billsTitle = (r) => (r.src === 'receipt'
-  ? `Bills · receipt ${`${r.incoming_prefix || ''}${r.incoming_no || ''}` || `#${r.id}`} · ${r.item_name}${r.variant ? ` — ${r.variant}` : ''}`
-  : `Bills · challan ${r.challan_no || `#${r.id}`}${r.challan_line_no > 1 ? ` line ${r.challan_line_no}` : ''} · ${r.party_name || ''}`);
+// The bills dialog's title for a challan line: its number and party (the
+// job-work bill). Only challans take bills on this page.
+const billsTitle = (c) => `Bills · challan ${c.challan_no || `#${c.id}`}${c.challan_line_no > 1 ? ` line ${c.challan_line_no}` : ''} · ${c.party_name || ''}`;
 
 const inputCls = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30 focus:border-[#c1121f]';
 // Density scales with the viewport, matching OutboundPODetail: tight enough for
@@ -344,7 +342,8 @@ function OutgoingRows({ lot, columnCount, onEdit, onRemove, canEdit = true }) {
     <td className={tdCls}>
       <div className="flex items-center gap-1">
         {/* The party's job-work bill on this challan line. A new bill starts
-            ticked to cover the challan's other lines too. */}
+            ticked to cover the challan's other lines too, and may cover only
+            challans sent out of this same lot (client, 2026-12-20). */}
         {!c.is_write_off && (
           <BillFilesCell
             src="entry"
@@ -754,12 +753,9 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
       key: 'checker', header: 'Checked By',
       cell: r => <span className="text-gray-600 whitespace-nowrap">{r.checked_by_name || <span className="text-gray-300">—</span>}</span>,
     },
-    {
-      // The lot's bill -- the vendor's on a receipt, the job-work bill on a
-      // challan that brought it here -- as a file or a photo, kept in ROMS.
-      key: 'bills', header: 'Bills',
-      cell: r => <BillFilesCell src={r.src} id={r.id} poId={r.po_id} count={r.bill_file_count} title={billsTitle(r)} readOnly={!canEdit} />,
-    },
+    // No bills on a lot's own row (client, 2026-12-20): a receipt's vendor bill
+    // is added on its PO's page, and a lot that came here on a challan is
+    // billed on that challan's row, nested under the lot it left.
   ].filter(Boolean);
 
   const COLUMN_COUNT = columns.length + 2;

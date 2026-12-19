@@ -118,7 +118,7 @@ export async function findLabelKey(key) {
 // ---- Stock counts (migrations 102, 103) -----------------------------------
 // The count is the IST day: no start, no close -- the day's first scan creates
 // it, midnight finishes it. The station never learns whether a pack was Out --
-// missed scans are Admin/Owner only, in the portal (stock.api.js).
+// the results are the portal's (stock.api.js).
 
 // { today, count, progress, last_finished } -- count is null before the day's
 // first scan.

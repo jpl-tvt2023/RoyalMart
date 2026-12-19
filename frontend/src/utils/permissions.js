@@ -22,6 +22,7 @@ export const PAGE = {
   OUTBOUND_POS: 'outbound_pos',
   STITCHING: 'stitching',
   STOCK: 'stock',
+  STOCK_VALUE: 'stock_value',
   PRODUCTS: 'products',
   MASTERS: 'masters',
   PACKAGING: 'packaging',
@@ -42,6 +43,7 @@ export const PAGE_LEVELS = {
   outbound_pos: ['Outbound', ['view', 'edit']],
   stitching: ['Outbound', ['view', 'edit']],
   stock: ['Stocks', ['view']],
+  stock_value: ['Stocks', ['view']],
   products: ['Configurations', ['view', 'edit']],
   masters: ['Configurations', ['view', 'edit']],
   packaging: ['Configurations', ['view', 'edit']],
@@ -83,13 +85,16 @@ const rank = (level) => LEVELS.indexOf(level); // -1 none, 0 view, 1 edit
 
 // Does `user` (as AuthContext holds it) have `level` on any of `keys`?
 // A user stored before 111 has no `pages` yet: until /auth/me answers, treat
-// them as before (Admin/Owner everything, everyone else every non-Admin page)
+// them as before (Admin/Owner everything, everyone else every non-Admin page
+// -- not Purchase Config, and not Stock Value, which was Admin-only then)
 // -- the server decides anyway.
+const NOT_BEFORE_111 = [PAGE.PURCHASE_CONFIG, PAGE.STOCK_VALUE];
+
 export function userCan(user, keys, level = 'view') {
   if (!user) return false;
   if (user.isAdmin || (user.roles || []).some((r) => r === 'Admin' || r === 'Owner')) return true;
   const list = Array.isArray(keys) ? keys : [keys];
-  if (!user.pages) return !list.includes(PAGE.PURCHASE_CONFIG);
+  if (!user.pages) return list.some((k) => !NOT_BEFORE_111.includes(k));
   return list.some((k) => rank(user.pages[k]) >= rank(level));
 }
 

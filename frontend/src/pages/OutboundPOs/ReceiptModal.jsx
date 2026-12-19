@@ -305,7 +305,7 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
       }
     }
     if (problems.length) {
-      toast.error(`The receipt is saved, but ${problems.length === 1 ? 'a bill' : `${problems.length} bills`} couldn't be added — ${problems.join('; ')}. Add ${problems.length === 1 ? 'it' : 'them'} from the paperclip.`, { duration: 10000 });
+      toast.error(`The receipt is saved, but ${problems.length === 1 ? 'a bill' : `${problems.length} bills`} couldn't be added — ${problems.join('; ')}. Add ${problems.length === 1 ? 'it' : 'them'} with Add bill in the receipts table.`, { duration: 10000 });
     } else if (added) {
       toast.success(`${added} bill${added > 1 ? 's' : ''} attached`);
     }
@@ -379,7 +379,7 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
         toast.success('Receipt updated');
       }
       // The bill goes on once the receipt is saved. A bill that fails leaves
-      // the receipt saved: it can be added again from the paperclip.
+      // the receipt saved: it can be added again with Add bill in the receipts table.
       if (savedId) await sendBills(Number(savedId));
       onSaved();
     } catch (err2) {
