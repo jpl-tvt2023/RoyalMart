@@ -1,16 +1,43 @@
 const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
-const { userHasRole } = require('../services/userRoles.service');
+const { userHasRole, userIsActive, INACTIVE_USER } = require('../services/userRoles.service');
 const { isValidDateString } = require('../utils/dateValidation');
 const { ensureRtvRow } = require('./rtv.controller');
 const { QUALIFIES_SQL: RTV_QUALIFIES_SQL, rtvQualifies } = require('../services/rtv.service');
 const { billNoError, billNoConflicts, isBillNoUniqueViolation } = require('../services/billNo');
+const { holds } = require('../services/permissions');
 
 const ORDER_SUMMARY_FIELDS = [
   'office_poc', 'warehouse_poc', 'status', 'dispatch_date', 'courier_id', 'tracking_id', 'box',
   'bill_no', 'bill_date', 'appointment_date', 'asn', 'appointment_id', 'grn_status', 'grn_date', 'grn_qty', 'grn_number',
   'discrepancy_qty', 'discrepancy_number', 'note', 'delivery_code', 'party_name',
 ];
+
+// Three pages write through PATCH /:poId (111). Order Summary edit may write
+// every field above. Builty edit and GRN edit may write only the fields their
+// page shows -- the frontend sends only what was edited, so a Builty save
+// carries these and nothing else.
+const BUILTY_FIELDS = ['bill_no', 'bill_date', 'party_name'];
+const GRN_FIELDS = [
+  'appointment_date', 'asn', 'appointment_id', 'grn_status', 'grn_date', 'grn_qty', 'grn_number',
+  'discrepancy_qty', 'discrepancy_number', 'note', 'delivery_code',
+];
+const FIELD_LABELS = { order_summary: 'Order Summary', builty: 'Builty', grn: 'GRN' };
+
+// The first field in `body` this user may not write, as an error, or null.
+function fieldsError(user, body) {
+  if (holds(user, 'order_summary', 'edit')) return null;
+  const builty = holds(user, 'builty', 'edit');
+  const grn = holds(user, 'grn', 'edit');
+  for (const f of ORDER_SUMMARY_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(body || {}, f)) continue;
+    if (builty && BUILTY_FIELDS.includes(f)) continue;
+    if (grn && GRN_FIELDS.includes(f)) continue;
+    const page = BUILTY_FIELDS.includes(f) ? 'builty' : GRN_FIELDS.includes(f) ? 'grn' : 'order_summary';
+    return `You don't have edit access to ${FIELD_LABELS[page]} (${f})`;
+  }
+  return null;
+}
 
 // Box is only tracked for the Now/Minutes quick-commerce vendors. Keep this
 // list in sync with BOX_VENDORS in frontend OrderSummaryList.jsx.
@@ -233,6 +260,8 @@ async function updateOne(req, res, next) {
     if (current.status === 'Deleted') return res.status(409).json({ message: 'PO is deleted. Restore it before editing.' });
 
     const has = (k) => Object.prototype.hasOwnProperty.call(req.body, k);
+    const accessErr = fieldsError(req.user, req.body);
+    if (accessErr) return res.status(403).json({ message: accessErr, code: 'NO_PAGE_ACCESS' });
 
     let officePoc = current.office_poc;
     if (has('office_poc')) {
@@ -240,6 +269,9 @@ async function updateOne(req, res, next) {
       if (v != null) {
         const ok = await userHasRole(v, 'Office_POC');
         if (!ok) return res.status(400).json({ message: 'Selected user is not an Office_POC' });
+        if (Number(v) !== Number(current.office_poc) && !(await userIsActive(v))) {
+          return res.status(400).json({ message: INACTIVE_USER });
+        }
       }
       officePoc = v == null ? null : Number(v);
     }
@@ -249,6 +281,9 @@ async function updateOne(req, res, next) {
       if (v != null) {
         const ok = await userHasRole(v, 'Warehouse_POC');
         if (!ok) return res.status(400).json({ message: 'Selected user is not a Warehouse_POC' });
+        if (Number(v) !== Number(current.warehouse_poc) && !(await userIsActive(v))) {
+          return res.status(400).json({ message: INACTIVE_USER });
+        }
       }
       warehousePoc = v == null ? null : Number(v);
     }
@@ -645,6 +680,7 @@ async function bulkUpdate(req, res, next) {
       if (v != null) {
         const ok = await userHasRole(v, 'Office_POC');
         if (!ok) return res.status(400).json({ message: 'Selected user is not an Office_POC' });
+        if (!(await userIsActive(v))) return res.status(400).json({ message: INACTIVE_USER });
         officePocValue = Number(v);
       }
     }
@@ -654,6 +690,7 @@ async function bulkUpdate(req, res, next) {
       if (v != null) {
         const ok = await userHasRole(v, 'Warehouse_POC');
         if (!ok) return res.status(400).json({ message: 'Selected user is not a Warehouse_POC' });
+        if (!(await userIsActive(v))) return res.status(400).json({ message: INACTIVE_USER });
         warehousePocValue = Number(v);
       }
     }
@@ -932,7 +969,7 @@ async function pocUsers(req, res, next) {
       `SELECT u.id, u.name, ur.role
        FROM users u
        JOIN user_roles ur ON ur.user_id = u.id
-       WHERE ur.role IN ('Office_POC', 'Warehouse_POC')
+       WHERE ur.role IN ('Office_POC', 'Warehouse_POC') AND u.is_active = 1
        ORDER BY u.name COLLATE NOCASE`
     );
     const byId = new Map();

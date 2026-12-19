@@ -1,8 +1,9 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
-const { allowRoles, ALL_ROLES } = require('../middleware/rbac');
 const c = require('../controllers/audit.controller');
 
-router.get('/', auth, allowRoles(...ALL_ROLES), c.getEntityHistory);
+// Any signed-in user may ask; the controller checks the entity type against
+// the pages they hold (services/permissions.js#canReadHistory).
+router.get('/', auth, c.getEntityHistory);
 
 module.exports = router;

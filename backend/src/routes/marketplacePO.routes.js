@@ -1,7 +1,7 @@
 const router = require('express').Router();
 const multer = require('multer');
 const auth = require('../middleware/auth');
-const { allowRoles, ALL_ROLES } = require('../middleware/rbac');
+const { requirePage, signedIn } = require('../middleware/rbac');
 const c = require('../controllers/marketplacePO.controller');
 
 // Accept PDF (most vendors) and Excel (Flipkart Minutes ships legacy binary
@@ -22,17 +22,19 @@ const upload = multer({
   },
 });
 
-const guards = [auth, allowRoles(...ALL_ROLES)];
+const view = [auth, requirePage('purchase_orders', 'view')];
+const edit = [auth, requirePage('purchase_orders', 'edit')];
 
-router.post('/parse', ...guards, upload.single('file'), c.parsePreview);
-router.get('/',       ...guards, c.list);
+router.post('/parse', ...edit, upload.single('file'), c.parsePreview);
+router.get('/',       ...view, c.list);
 // Static path must precede the /:poId param route so it isn't captured as a PO id.
-router.get('/status-counts-by-vendor', ...guards, c.statusCountsByVendor);
-router.get('/party-names', ...guards, c.partyNames);
-router.get('/:poId',  ...guards, c.getOne);
-router.post('/',      ...guards, c.create);
-router.patch('/:poId',...guards, c.update);
-router.delete('/:poId',...guards, c.remove);
-router.post('/:poId/restore',...guards, c.restore);
+router.get('/status-counts-by-vendor', ...view, c.statusCountsByVendor);
+// A lookup: Builty and the PO import's party-name suggestions.
+router.get('/party-names', auth, signedIn, c.partyNames);
+router.get('/:poId',  ...view, c.getOne);
+router.post('/',      ...edit, c.create);
+router.patch('/:poId',...edit, c.update);
+router.delete('/:poId',...edit, c.remove);
+router.post('/:poId/restore',...edit, c.restore);
 
 module.exports = router;

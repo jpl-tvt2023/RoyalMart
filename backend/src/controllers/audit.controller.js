@@ -1,9 +1,11 @@
 const db = require('../config/db');
 const { USER_HISTORY_RETENTION_DAYS } = require('../services/auditLog.service');
+const { canReadHistory } = require('../services/permissions');
 
 // Foreign-key fields per entity type, mapped to the source table they reference.
 // Their stored IDs are resolved to human-readable labels before returning.
 const FK_FIELDS = {
+  // role_permissions diffs are written as labels already, nothing to resolve.
   marketplace_po: { office_poc: 'users', warehouse_poc: 'users', courier_id: 'couriers' },
   product_vendor_code: { product_id: 'products' },
   outbound_po: { approved_by: 'users', company_id: 'companies' },
@@ -77,6 +79,11 @@ async function getEntityHistory(req, res) {
   const entityId = req.query.entity_id;
   if (!entityType || entityId == null || entityId === '') {
     return res.status(400).json({ message: 'entity_type and entity_id are required' });
+  }
+  // A record's history goes to those who may see the page it lives on (111):
+  // users and roles to Admin/Owner only.
+  if (!canReadHistory(req.user, String(entityType))) {
+    return res.status(403).json({ message: "You don't have access to this history" });
   }
 
   // entity_id may be numeric (most tables) or textual (marketplace_pos.po_id),
