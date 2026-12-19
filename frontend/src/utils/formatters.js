@@ -20,6 +20,13 @@ export function formatDateTime(dateStr) {
   return d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: IST });
 }
 
+// Time of day only, HH:MM in IST -- for a moment known to be today.
+export function formatTime(dateStr) {
+  const d = parseAsUtc(dateStr);
+  if (!d) return '';
+  return d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: IST });
+}
+
 export function formatQty(qty) {
   if (qty === null || qty === undefined) return '0';
   return parseInt(qty).toLocaleString('en-IN');
