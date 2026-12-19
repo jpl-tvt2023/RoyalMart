@@ -283,7 +283,10 @@ const LOT_SELECT = `
          -- sent, which is why it renders blank rather than as a zero.
          sent_qty - received_qty AS short,
          ${statusSql('stage', 'qty_basis', 'forwarded', 'closed_at')} AS status,
-         COALESCE(incoming_prefix, '') || COALESCE(incoming_no, '') AS full_incoming_no
+         COALESCE(incoming_prefix, '') || COALESCE(incoming_no, '') AS full_incoming_no,
+         -- Bills attached to the lot (110): the paperclip's count.
+         (SELECT COUNT(*) FROM outbound_bill_files bf
+           WHERE bf.src = lots.src AND bf.ref_id = lots.id AND bf.deleted_at IS NULL) AS bill_file_count
   FROM lots`;
 
 // Shared by list() and stageCounts() so the two can never disagree about what a

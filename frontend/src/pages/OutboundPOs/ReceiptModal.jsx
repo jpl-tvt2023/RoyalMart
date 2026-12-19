@@ -5,6 +5,11 @@ import Button from '../../components/ui/Button';
 import { addOutboundPOLineReceipt, updateOutboundPOLineReceipt } from '../../api/outboundPOs.api';
 import { listUsersLite } from '../../api/users.api';
 import { listWarehouses } from '../../api/warehouses.api';
+import { shareBillFile } from '../../api/billFiles.api';
+import PendingBills from '../../components/bills/PendingBills';
+import BillQueueList from '../../components/bills/BillQueueList';
+import { useBillQueue } from '../../components/bills/useBillQueue';
+import { NO_PENDING_BILLS, reasonOf } from '../../utils/billFiles';
 import { ROLES } from '../../utils/roles';
 import { sortByText } from '../../utils/sort';
 import { checkerOptionsFor } from '../../utils/checkers';
@@ -148,6 +153,9 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
   const isAdd = !receipt;
   const [form, setForm] = useState(EMPTY_RECEIPT);
   const [saving, setSaving] = useState(false);
+  // Bills to put on the receipt once it is saved.
+  const [bills, setBills] = useState(NO_PENDING_BILLS);
+  const { queue, send, dismiss } = useBillQueue();
   // Warehouse POCs, for the two stages that ask who checked the goods over.
   const [checkers, setCheckers] = useState([]);
   // Our warehouses: the Warehouse stage is one option per warehouse.
@@ -276,6 +284,33 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
 
   const setField = (field, value) => setForm((f) => ({ ...f, [field]: value }));
 
+  // Puts the pending bills on the saved receipt: the new files (and on each
+  // receipt they also cover), then the bills picked from this PO.
+  const sendBills = async (rid) => {
+    const problems = [];
+    let added = 0;
+    if (bills.files.length) {
+      const out = await send(bills.files, { src: 'receipt', id: rid, also: bills.covers });
+      added += out.added.length;
+      out.failed.forEach((f) => problems.push(`${f.name}: ${f.error}`));
+    }
+    for (const b of bills.picked) {
+      try {
+        const out = await shareBillFile(b.file_id, [{ src: 'receipt', id: rid }]);
+        const mine = out.skipped.find((s) => s.src === 'receipt' && Number(s.ref_id) === rid);
+        if (mine) problems.push(`${b.name}: ${mine.reason}`);
+        else added += 1;
+      } catch (err) {
+        problems.push(`${b.name}: ${reasonOf(err)}`);
+      }
+    }
+    if (problems.length) {
+      toast.error(`The receipt is saved, but ${problems.length === 1 ? 'a bill' : `${problems.length} bills`} couldn't be added — ${problems.join('; ')}. Add ${problems.length === 1 ? 'it' : 'them'} from the paperclip.`, { duration: 10000 });
+    } else if (added) {
+      toast.success(`${added} bill${added > 1 ? 's' : ''} attached`);
+    }
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     const err = receiptFieldError(form, { requireBillNo: isAdd || hadBillNo, requireChecker, line });
@@ -328,9 +363,10 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
         payload.qty_diff_action = form.qty_diff_action;
         payload.qty_diff_reason = form.qty_diff_reason.trim();
       }
+      let savedId;
       if (isAdd) {
         payload.bill_no = billNo || null;
-        await addOutboundPOLineReceipt(poId, line.id, payload);
+        savedId = (await addOutboundPOLineReceipt(poId, line.id, payload)).id;
         toast.success('Receipt added');
       } else {
         // Omit bill_no entirely for a receipt that never had one, rather than
@@ -339,8 +375,12 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
         // mandatory rule on an edit that has nothing to do with the bill number.
         if (billNo || hadBillNo) payload.bill_no = billNo || null;
         await updateOutboundPOLineReceipt(poId, line.id, receipt.id, payload);
+        savedId = receipt.id;
         toast.success('Receipt updated');
       }
+      // The bill goes on once the receipt is saved. A bill that fails leaves
+      // the receipt saved: it can be added again from the paperclip.
+      if (savedId) await sendBills(Number(savedId));
       onSaved();
     } catch (err2) {
       toast.error(err2.response?.data?.message || (isAdd ? 'Failed to add receipt' : 'Failed to update receipt'));
@@ -636,6 +676,23 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
           line={line}
           isAdd={isAdd}
         />
+
+        {/* The bill itself, as a file or a photo, or one already on another
+            receipt of this PO. Sent once the receipt is saved. */}
+        {poId && (
+          <>
+            <PendingBills
+              poId={poId}
+              src="receipt"
+              selfId={receipt?.id ?? null}
+              current={Number(receipt?.bill_file_count) || 0}
+              value={bills}
+              onChange={setBills}
+              disabled={saving}
+            />
+            <BillQueueList queue={queue} onDismiss={dismiss} />
+          </>
+        )}
 
         <div className="flex justify-end gap-2 pt-2">
           <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>

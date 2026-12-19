@@ -51,6 +51,8 @@ app.use('/api/configurations', require('./src/routes/configurations.routes'));
 app.use('/api/outbound-vendors', require('./src/routes/outboundVendors.routes'));
 app.use('/api/outbound-pos', require('./src/routes/outboundPOs.routes'));
 app.use('/api/stitching', require('./src/routes/stitching.routes'));
+// Bills on receipt lots and challans (110): a picked file or a photo, kept in ROMS.
+app.use('/api/bill-files', require('./src/routes/billFiles.routes'));
 app.use('/api/packaging-raw-materials', require('./src/routes/packagingRawMaterials.routes'));
 app.use('/api/audit-logs',   require('./src/routes/audit.routes'));
 app.use('/api/integration',  require('./src/routes/integration.routes'));

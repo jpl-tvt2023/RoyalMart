@@ -804,7 +804,10 @@ async function fetchLines(poIds, { withReceipts = false, includeDeleted = false,
                    -- page uses it to explain why delete/edit is refused, rather
                    -- than only surfacing the error after a round trip.
                    (SELECT COUNT(*) FROM stitching_entries se
-                     WHERE se.parent_receipt_id = r.id AND se.deleted_at IS NULL) AS stitching_children
+                     WHERE se.parent_receipt_id = r.id AND se.deleted_at IS NULL) AS stitching_children,
+                   -- Bills attached to the receipt (110), on the PO or the Stitching page.
+                   (SELECT COUNT(*) FROM outbound_bill_files bf
+                     WHERE bf.src = 'receipt' AND bf.ref_id = r.id AND bf.deleted_at IS NULL) AS bill_file_count
             FROM outbound_po_line_receipts r
             LEFT JOIN users cb ON cb.id = r.created_by
             LEFT JOIN users ub ON ub.id = r.updated_by
