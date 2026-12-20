@@ -15,7 +15,7 @@ import StockValueTab from './StockValueTab';
 // and counts on that day (client, 2026-12-20).
 //
 // Two tabs, each its own page on Roles & permissions (111, 2026-12-20):
-//   Current stock  (PAGE.STOCK)        live stock per article and floor
+//   Current stock  (PAGE.STOCK)        live stock per article, its floors on a click
 //   Stock value    (PAGE.STOCK_VALUE)  per warehouse and article, live or any
 //                                      past count day -- rupees (rates, values,
 //                                      the cards) for Admin/Owner ONLY; the
@@ -24,7 +24,7 @@ import StockValueTab from './StockValueTab';
 // client's request (2026-12-20).
 
 const TABS = [
-  { key: 'current', page: PAGE.STOCK, label: 'Current stock', subtitle: 'What the counts found, by article and floor — today’s scans included' },
+  { key: 'current', page: PAGE.STOCK, label: 'Current stock', subtitle: 'What the counts found, per article — click one for its floors; today’s scans included' },
   { key: 'value', page: PAGE.STOCK_VALUE, label: 'Stock value', subtitle: 'Stock per warehouse and article, today or on any past count day' },
 ];
 

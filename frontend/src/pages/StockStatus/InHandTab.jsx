@@ -1,16 +1,15 @@
 import { Fragment, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { AlertTriangle, ChevronDown, ChevronRight, Download, Link2 } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, Download } from 'lucide-react';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
-import { getInHand, updateMinimum } from '../../api/stockStatus.api';
+import { getInHand } from '../../api/stockStatus.api';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useRBAC } from '../../hooks/useRBAC';
 import { PAGE } from '../../utils/permissions';
 import { formatDate } from '../../utils/formatters';
-import { SECTIONS, STATUS_BADGE, STOCK_STATUS, minStockError, stockStatusOf } from '../../utils/stockStatus';
-import LinkArticlesModal from './LinkArticlesModal';
+import { SECTIONS, STATUS_BADGE, STOCK_STATUS } from '../../utils/stockStatus';
 import { downloadRows, dozensOf, fmt, qty, toastMessage } from './stockStatusHelpers';
 
 // IN HAND (migration 114): the stock held at the latest FINISHED count (T-1),
@@ -18,8 +17,14 @@ import { downloadRows, dozensOf, fmt, qty, toastMessage } from './stockStatusHel
 // -> recipe), and what is left after them. One row per raw product (its stock
 // = the articles linked to it, dozens x 12 = pieces), per Packaging and
 // Barcode article, and per other article. Short (the POs need more than we
-// hold), Below minimum, or OK -- the server works it out; the client recomputes
-// it only after a minimum is saved, with the same rule (utils/stockStatus.js).
+// hold), Below minimum, or OK -- the server works it out.
+//
+// READ-ONLY (client 2026-12-20): which raw product an article counts as, and
+// the minimums, are set on Admin -> Purchase Config -> Stock Setup, linked from
+// here for whoever can open it.
+
+// Purchase Config, opened on its Stock Setup tab.
+const STOCK_SETUP_PATH = '/admin/purchase-config?tab=stockSetup';
 
 const COLS = 7;
 const STATUS_FILTERS = ['', STOCK_STATUS.SHORT, STOCK_STATUS.BELOW_MIN, STOCK_STATUS.OK];
@@ -42,9 +47,7 @@ const EXPORT_COLUMNS = (stockDate) => [
 ];
 
 export default function InHandTab() {
-  const { canEditPage } = useRBAC();
-  const canEditMin = canEditPage(PAGE.PROCUREMENT);
-  const canLink = canEditPage(PAGE.PACKAGING);
+  const canOpenSetup = useRBAC().can(PAGE.PURCHASE_CONFIG);
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -52,14 +55,13 @@ export default function InHandTab() {
   const [statusFilter, setStatusFilter] = useSessionState('stockStatus.status', '');
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState(() => new Set());
-  const [linking, setLinking] = useState(false);
 
-  const fetchData = () => getInHand()
-    .then(setData)
-    .catch((err) => toast.error(toastMessage(err, 'Could not load stock status')))
-    .finally(() => setLoading(false));
-  useEffect(() => { fetchData(); }, []);
-  const reload = () => { setLoading(true); fetchData(); };
+  useEffect(() => {
+    getInHand()
+      .then(setData)
+      .catch((err) => toast.error(toastMessage(err, 'Could not load stock status')))
+      .finally(() => setLoading(false));
+  }, []);
 
   const all = data?.rows || [];
   const inSection = all.filter((r) => r.section === section);
@@ -74,12 +76,6 @@ export default function InHandTab() {
     if (next.has(rowKey(r))) next.delete(rowKey(r)); else next.add(rowKey(r));
     return next;
   });
-
-  // A saved minimum changes only that row's minimum and status.
-  const onMinimumSaved = (r, min) => setData((d) => ({
-    ...d,
-    rows: d.rows.map((x) => (rowKey(x) === rowKey(r) ? { ...x, min_stock: min, status: stockStatusOf(x.after, min) } : x)),
-  }));
 
   const exportRows = () => {
     if (!rows.length) { toast('Nothing to export'); return; }
@@ -133,20 +129,19 @@ export default function InHandTab() {
         </div>
       )}
 
-      {section === 'raw' && data?.unlinked?.length > 0 && (
+      {section === 'raw' && data?.unlinked_count > 0 && (
         <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <div className="flex items-start gap-2">
             <AlertTriangle size={16} className="mt-0.5 shrink-0" />
             <span>
-              <span className="font-medium">{data.unlinked.length} stickered Raw Material article{data.unlinked.length !== 1 ? 's' : ''}</span>{' '}
-              {data.unlinked.length !== 1 ? "don't" : "doesn't"} count toward any raw product yet, so {data.unlinked.length !== 1 ? 'their' : 'its'} stock
-              is not set against SKU demand here. {data.unlinked.length !== 1 ? 'They are' : 'It is'} listed under Others meanwhile.
+              <span className="font-medium">{data.unlinked_count} stickered Raw Material article{data.unlinked_count !== 1 ? 's' : ''}</span>{' '}
+              {data.unlinked_count !== 1 ? "don't" : "doesn't"} count toward any raw product yet, so {data.unlinked_count !== 1 ? 'their' : 'its'} stock
+              is not set against SKU demand here. {data.unlinked_count !== 1 ? 'They are' : 'It is'} listed under Others meanwhile, and
+              linked under Admin → Purchase Config → Stock Setup.
             </span>
           </div>
-          {canLink && (
-            <Button size="sm" variant="secondary" onClick={() => setLinking(true)}>
-              <Link2 size={14} />Link articles
-            </Button>
+          {canOpenSetup && (
+            <Link to={STOCK_SETUP_PATH} className="shrink-0 text-sm font-medium text-[#c1121f] hover:underline">Open Stock Setup →</Link>
           )}
         </div>
       )}
@@ -224,7 +219,7 @@ export default function InHandTab() {
                 <th className="px-4 py-3 text-right">In stock</th>
                 <th className="px-4 py-3 text-right">Needed by open POs</th>
                 <th className="px-4 py-3 text-right">After open POs</th>
-                <th className="px-4 py-3 w-40">Minimum</th>
+                <th className="px-4 py-3 text-right">Minimum</th>
                 <th className="px-4 py-3">Status</th>
                 <th className="px-2 py-3 w-8" />
               </tr>
@@ -264,8 +259,8 @@ export default function InHandTab() {
                         {qty(r.after, r.unit)}
                         {r.kind === 'raw' && r.after !== 0 && <span className="block text-xs font-normal text-gray-400">{fmt(dozensOf(r.after))} dz</span>}
                       </td>
-                      <td className="px-4 py-3">
-                        <MinimumCell key={`${rowKey(r)}:${r.min_stock ?? ''}`} row={r} canEdit={canEditMin} onSaved={onMinimumSaved} />
+                      <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">
+                        {r.min_stock == null ? <span className="text-gray-300">—</span> : qty(r.min_stock, r.unit)}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap"><Badge color={STATUS_BADGE[r.status]}>{r.status}</Badge></td>
                       <td className="px-2 py-3">
@@ -293,62 +288,6 @@ export default function InHandTab() {
           )}
         </div>
       </section>
-
-      <LinkArticlesModal
-        isOpen={linking}
-        onClose={() => setLinking(false)}
-        unlinked={data?.unlinked || []}
-        rawProducts={data?.raw_products || []}
-        onSaved={() => { setLinking(false); reload(); }}
-      />
-    </div>
-  );
-}
-
-// The minimum, typed in place and saved on Enter or on leaving the box. A
-// raw product's is in pieces, an article's in its own unit. Keyed on the saved
-// value by its row, so a save remounts it with the new one.
-function MinimumCell({ row, canEdit, onSaved }) {
-  const shown = row.min_stock == null ? '' : String(row.min_stock);
-  const [draft, setDraft] = useState(shown);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState(null);
-
-  if (!canEdit) return <span className="tabular-nums">{row.min_stock == null ? <span className="text-gray-300">—</span> : qty(row.min_stock, row.unit)}</span>;
-
-  const save = async () => {
-    if (draft.trim() === shown) { setError(null); return; }
-    const err = minStockError(draft);
-    if (err) { setError(err); return; }
-    setSaving(true);
-    try {
-      const res = await updateMinimum({ kind: row.kind, id: row.id, min_stock: draft.trim() });
-      setError(null);
-      onSaved(row, res.min_stock);
-      toast.success(res.min_stock == null ? `Minimum cleared for ${row.label}` : `Minimum for ${row.label} set to ${qty(res.min_stock, row.unit)}`);
-    } catch (e) {
-      setError(toastMessage(e, 'Could not save the minimum'));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div>
-      <div className="flex items-center gap-1">
-        <input
-          value={draft}
-          onChange={(e) => { setDraft(e.target.value); setError(null); }}
-          onBlur={save}
-          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { setDraft(shown); setError(null); } }}
-          disabled={saving}
-          inputMode="decimal"
-          placeholder="None"
-          className={`w-24 px-2 py-1 border rounded-lg text-sm text-right tabular-nums bg-white focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30 ${error ? 'border-red-300' : 'border-gray-200'}`}
-        />
-        <span className="text-xs text-gray-400">{row.unit}</span>
-      </div>
-      {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
     </div>
   );
 }
@@ -374,7 +313,7 @@ function RowDetail({ row, stockDate }) {
                 ))}
               </tbody>
             </table>
-          ) : <p className="text-xs text-gray-500">No article counts as {row.label} yet. Link one from the notice above, or under Packaging Items → Counts as.</p>
+          ) : <p className="text-xs text-gray-500">No article counts as {row.label} yet — link one under Admin → Purchase Config → Stock Setup.</p>
         ) : (
           <p className="text-xs text-gray-600">{fmt(row.packs)} pack{row.packs !== 1 ? 's' : ''} · {qty(row.in_stock, row.unit)}</p>
         )}

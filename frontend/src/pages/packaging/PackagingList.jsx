@@ -9,9 +9,6 @@ import {
   deletePackagingRawMaterial, bulkUpsertPackagingRawMaterials, bulkDeletePackagingRawMaterials,
 } from '../../api/packagingRawMaterials.api';
 import { listOutboundProducts } from '../../api/outboundProducts.api';
-import { getRawProducts } from '../../api/rawProducts.api';
-import { rawLinkError, RAW_MATERIAL_CATEGORY } from '../../utils/stockStatus';
-import { sortByText } from '../../utils/sort';
 import { Plus, Pencil, Trash2, Search, Upload, Download } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useRBAC } from '../../hooks/useRBAC';
@@ -72,10 +69,10 @@ function BulkDeleteBar({ count, onDelete, onClear }) {
 const rawMaterialUploadConfig = {
   title: 'Bulk Upload Packaging Products',
   templateFileName: 'packaging-products-template.xlsx',
-  headers: ['category', 'item_name', 'variant', 'unit_metric', 'counts_as'],
-  sampleRow: ['Packaging', 'Corrugated', '5 Ply', 'pcs', ''],
+  headers: ['category', 'item_name', 'variant', 'unit_metric'],
+  sampleRow: ['Packaging', 'Corrugated', '5 Ply', 'pcs'],
   requiredKeys: ['category', 'item_name'],
-  instructions: 'Category + Item Name must already exist in Admin → Purchase Config → Outbound Product List; rows that do not match are skipped. Variant is optional — leave it blank for an item that has no variants. The unit metric is taken from the Outbound Product List, so that column is normally ignored — fill it in only when an item is listed there under more than one metric, to say which one applies. Rows whose Category + Item Name + Variant match an existing product are updated, new combinations are added. Counts as (Raw Material articles in dozens or pieces only) names the raw product the article’s stock counts as on Stock Status — a blank cell leaves the current link as it is; unlink one from its Edit form.',
+  instructions: 'Category + Item Name must already exist in Admin → Purchase Config → Outbound Product List; rows that do not match are skipped. Variant is optional — leave it blank for an item that has no variants. The unit metric is taken from the Outbound Product List, so that column is normally ignored — fill it in only when an item is listed there under more than one metric, to say which one applies. Rows whose Category + Item Name + Variant match an existing product are updated, new combinations are added.',
   submit: (rows) => bulkUpsertPackagingRawMaterials(rows),
 };
 
@@ -96,7 +93,7 @@ export default function PackagingList() {
 
 // ───────────────────────── Packaging Products catalog ─────────────────────────
 
-const EMPTY_RAW_MATERIAL = { category: '', item_name: '', variant: '', unit_metric: '', raw_product_id: '' };
+const EMPTY_RAW_MATERIAL = { category: '', item_name: '', variant: '', unit_metric: '' };
 
 function PackagingCatalogTab() {
   const canWrite = useRBAC().canEditPage(PAGE.PACKAGING);
@@ -112,9 +109,6 @@ function PackagingCatalogTab() {
   const [confirmDelete, setConfirmDelete] = useState(null);
   const [confirmBulk, setConfirmBulk] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
-  // Raw products, for Counts as (114): the raw product a Raw Material
-  // article's stock counts as on Stock Status.
-  const [rawProducts, setRawProducts] = useState([]);
 
   const load = () => {
     setLoading(true);
@@ -134,13 +128,6 @@ function PackagingCatalogTab() {
       .catch(() => toast.error('Failed to load the outbound product list'));
   };
   useEffect(loadMasterRows, []);
-
-  const loadRawProducts = () => {
-    getRawProducts()
-      .then(r => setRawProducts(sortByText(r.data || [], (x) => x.name)))
-      .catch(() => toast.error('Failed to load raw products'));
-  };
-  useEffect(loadRawProducts, []);
 
   const searchMatched = useMemo(() => {
     const q = search.toLowerCase();
@@ -242,7 +229,6 @@ function PackagingCatalogTab() {
   };
 
   const metricOptions = unitMetricsFor(form.category, form.item_name);
-  const canCountAs = !rawLinkError({ category: form.category, unit_metric: form.unit_metric });
   const metricIsAmbiguous = metricOptions.length > 1;
 
   // A product onboarded before its entry was deactivated or renamed keeps that
@@ -254,18 +240,13 @@ function PackagingCatalogTab() {
   // one being added to, and it keeps the new row on screen after saving.
   const openAdd = () => {
     loadMasterRows();
-    loadRawProducts();
     const preset = masterCategories.includes(activeCategory) ? activeCategory : '';
     setForm({ ...EMPTY_RAW_MATERIAL, category: preset });
     setModal('add');
   };
   const openEdit = (r) => {
     loadMasterRows();
-    loadRawProducts();
-    setForm({
-      category: r.category, item_name: r.item_name, variant: r.variant || '', unit_metric: r.unit_metric,
-      raw_product_id: r.raw_product_id == null ? '' : String(r.raw_product_id),
-    });
+    setForm({ category: r.category, item_name: r.item_name, variant: r.variant || '', unit_metric: r.unit_metric });
     setModal({ type: 'edit', id: r.id });
   };
 
@@ -278,8 +259,6 @@ function PackagingCatalogTab() {
         item_name: form.item_name.trim(),
         variant: form.variant.trim(),
         unit_metric: form.unit_metric.trim(),
-        // Only an article that can count as a raw product keeps a link.
-        raw_product_id: canCountAs && form.raw_product_id ? Number(form.raw_product_id) : null,
       };
       if (modal === 'add') {
         await createPackagingRawMaterial(payload);
@@ -324,16 +303,13 @@ function PackagingCatalogTab() {
   };
 
   const inputCls = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30 focus:border-[#c1121f]';
-  // Counts as (114) is a Raw Material column only.
-  const showCountsAs = activeCategory === RAW_MATERIAL_CATEGORY;
-  const colSpan = 4 + (showCountsAs ? 1 : 0) + (canWrite ? 2 : 0);
+  const colSpan = 4 + (canWrite ? 2 : 0);
 
   const downloadXlsx = () => downloadRows('packaging-products', [
     { key: 'category', header: 'category' },
     { key: 'item_name', header: 'item_name' },
     { key: 'variant', header: 'variant' },
     { key: 'unit_metric', header: 'unit_metric' },
-    { key: 'raw_product_name', header: 'counts_as' },
     { key: 'vendor_count', header: 'vendors_mapped' },
   ], rows);
 
@@ -406,7 +382,7 @@ function PackagingCatalogTab() {
                   </th>
                 )}
                 {/* No Category column — the active tab already states it. */}
-                {['Item Name', 'Variant', 'Unit Metric', showCountsAs ? 'Counts as' : '', 'Vendors Mapped', canWrite ? 'Actions' : ''].filter(Boolean).map(h => (
+                {['Item Name', 'Variant', 'Unit Metric', 'Vendors Mapped', canWrite ? 'Actions' : ''].filter(Boolean).map(h => (
                   <th key={h} className="px-4 py-3 text-left font-semibold text-gray-600 whitespace-nowrap">{h}</th>
                 ))}
               </tr>
@@ -426,11 +402,6 @@ function PackagingCatalogTab() {
                   <td className="px-4 py-3 font-medium text-gray-900">{r.item_name}</td>
                   <td className="px-4 py-3 text-gray-600">{r.variant || '—'}</td>
                   <td className="px-4 py-3 text-gray-700">{r.unit_metric}</td>
-                  {showCountsAs && (
-                    <td className="px-4 py-3 text-gray-700">
-                      {r.raw_product_name || <span className="text-gray-300">—</span>}
-                    </td>
-                  )}
                   {/* Derived count, not a stored field — a native title is used
                       rather than a popover because this table sits in an
                       overflow-auto container that would clip one. */}
@@ -540,22 +511,6 @@ function PackagingCatalogTab() {
                 : 'Set on Admin → Purchase Config → Outbound Product List'}
             </p>
           </div>
-          {canCountAs && (
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Counts as</label>
-              <select
-                value={form.raw_product_id}
-                onChange={e => setForm(f => ({ ...f, raw_product_id: e.target.value }))}
-                className={inputCls}
-              >
-                <option value="">— Not linked —</option>
-                {rawProducts.map(rp => <option key={rp.id} value={String(rp.id)}>{rp.name}</option>)}
-              </select>
-              <p className="mt-1 text-xs text-gray-400">
-                The raw product (from SKU recipes) this article&apos;s stickered stock counts as on Stocks → Stock Status
-              </p>
-            </div>
-          )}
           <div className="flex gap-3 justify-end pt-2">
             <Button variant="ghost" type="button" onClick={() => setModal(null)}>Cancel</Button>
             <Button type="submit" loading={saving}>{modal === 'add' ? 'Create' : 'Save Changes'}</Button>

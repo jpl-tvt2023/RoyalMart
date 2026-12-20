@@ -1,5 +1,7 @@
-// STOCK STATUS (migration 114, client 2026-12-20) -- /api/stock-status, the
-// Stocks -> Stock Status page. Two tabs, both read-only but for the minimums:
+// STOCK STATUS (migration 114, client 2026-12-20) -- the Stocks -> Stock Status
+// page (/api/stock-status, the Procurement Status page key) and its settings on
+// Admin -> Purchase Config -> Stock Setup (/api/configurations/stock-setup,
+// the Purchase Config page key). The page itself is read-only.
 //
 // IN HAND -- the stock we held at the LATEST FINISHED count (T-1: today's
 //   count is not finished until the evening, so the figures stay fixed all
@@ -17,12 +19,18 @@
 //   Status is Short (the POs need more than we hold), Below minimum, or OK.
 //   There is no overstock: the client asked for a minimum only.
 //
-// IN TRANSIT -- goods on the way, never added into In Hand: lots still at
-//   Processing, Stitching or Packing (stitching.controller.js#openLotsSummary),
-//   and outbound PO lines not yet fully received (RECEIVED_SQL).
+// IN TRANSIT -- goods on the way, never added into In Hand, one tab each:
+//   (stitching)        lots still at Processing, Stitching or Packing
+//                      (stitching.controller.js#openLotsSummary)
+//   (Purchase Orders)  outbound PO lines not yet fully received (RECEIVED_SQL)
 //
-// Nothing here is stored but the minimum. Stock, demand, what is left and the
-// status are worked out on every read.
+// STOCK SETUP (client 2026-12-20: "not configurable there", "the linking part
+//   should be on a separate page") -- which raw product each stickered Raw
+//   Material article counts as, and the minimum per item. Purchase Config's
+//   own See / Edit.
+//
+// Nothing here is stored but the links and the minimums. Stock, demand, what
+// is left and the status are worked out on every read.
 
 const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
@@ -38,15 +46,18 @@ const { EPSILON } = require('../services/stitching.service');
 
 // The page's section chips, in order.
 const SECTIONS = ['raw', 'packaging', 'barcode', 'others'];
+const BULK_LIMIT = 2000;
 
 const round3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 const articleLabel = (a) => (a.variant ? `${a.item_name} · ${a.variant}` : a.item_name);
+const byLabel = (a, b) => String(a.label).localeCompare(String(b.label), undefined, { sensitivity: 'base', numeric: true });
 const sectionOf = (category) => {
   const c = String(category || '').trim().toLowerCase();
   if (c === 'packaging') return 'packaging';
   if (c === 'barcode') return 'barcode';
   return 'others';
 };
+const listEnvelope = (rows) => ({ rows, total: rows.length, page: 1, page_size: rows.length });
 
 // Open marketplace PO demand, one row per item per PO. `idSql` names the item
 // column of the recipe joined as `req`. Mirrors procurement.controller.js's
@@ -64,6 +75,14 @@ const DEMAND_SQL = (recipeSql, idSql) => `
 const ARTICLE_RECIPES = `(SELECT product_id, packaging_raw_material_id, qty FROM product_packaging_requirements
                           UNION ALL
                           SELECT product_id, packaging_raw_material_id, qty FROM product_barcode_requirements)`;
+
+// The words that decode a raw product's short name: the descriptions of the
+// SKUs whose recipe holds only it (rawProductLinks.service.js).
+const SKU_DESCRIPTIONS_SQL = `
+  SELECT r.raw_product_id AS id, p.description FROM product_requirements r
+    JOIN products p ON p.id = r.product_id
+   WHERE r.product_id IN (SELECT product_id FROM product_requirements GROUP BY product_id HAVING COUNT(*) = 1)
+     AND p.description IS NOT NULL`;
 
 // The latest finished count day (T-1) -- null when there has never been one --
 // and today, both IST.
@@ -115,118 +134,263 @@ function byNeed(a, b) {
     const gap = (a.after - (a.min_stock || 0)) - (b.after - (b.min_stock || 0));
     if (Math.abs(gap) > EPSILON) return gap;
   }
-  return String(a.label).localeCompare(String(b.label), undefined, { sensitivity: 'base' });
+  return byLabel(a, b);
 }
 
-// GET /api/stock-status/in-hand
+// Everything In Hand and Stock Setup are built from -- one read of each table,
+// so the two can never disagree about which items exist or what is held.
+//   rows      In Hand's rows: every raw product, and every article not linked
+//             to one that was ever stickered, is in a recipe, has open demand
+//             or has a minimum -- with stock, demand, after and status
+//   linkable  every Raw Material article that may count as a raw product
+//             (rawLinkError), with its stock, its link and whether it was
+//             ever stickered
+async function loadStockItems() {
+  const { day, today } = await stockDate();
+  const [held, articlesRes, rawRes, rawDemandRes, articleDemandRes, recipeRes, stickeredRes, openRes, unmappedRes] = await Promise.all([
+    heldOn(day),
+    db.execute('SELECT id, category, item_name, variant, unit_metric, raw_product_id, min_stock FROM packaging_raw_materials'),
+    db.execute('SELECT id, name, min_stock FROM raw_products ORDER BY name COLLATE NOCASE'),
+    db.execute(DEMAND_SQL('product_requirements', 'req.raw_product_id')),
+    db.execute(DEMAND_SQL(ARTICLE_RECIPES, 'req.packaging_raw_material_id')),
+    db.execute(`SELECT packaging_raw_material_id AS id FROM product_packaging_requirements
+                UNION SELECT packaging_raw_material_id FROM product_barcode_requirements`),
+    db.execute('SELECT DISTINCT article_id AS id FROM label_batches WHERE generated_at IS NOT NULL'),
+    db.execute("SELECT COUNT(*) AS n FROM marketplace_pos WHERE status = 'Open'"),
+    // An Open PO line with no vendor-code mapping explodes into nothing, so
+    // its demand is missing from every row. Said out loud, like Procurement.
+    db.execute(`SELECT l.po_id, po.vendor, l.item_code, l.item_desc, l.qty
+                  FROM marketplace_pos po JOIN marketplace_po_lines l ON l.po_id = po.po_id
+                  LEFT JOIN product_vendor_codes pvc ON pvc.vendor = po.vendor AND pvc.vendor_item_code = l.item_code
+                 WHERE po.status = 'Open' AND pvc.id IS NULL
+                 ORDER BY l.po_id, l.line_no`),
+  ]);
+
+  const rawDemand = groupDemand(rawDemandRes.rows);
+  const articleDemand = groupDemand(articleDemandRes.rows);
+  const inRecipe = new Set(recipeRes.rows.map(r => Number(r.id)));
+  const stickered = new Set(stickeredRes.rows.map(r => Number(r.id)));
+  const rawProducts = rawRes.rows.map(r => ({ id: Number(r.id), name: r.name, min_stock: r.min_stock == null ? null : Number(r.min_stock) }));
+  const rawById = new Map(rawProducts.map(r => [r.id, r]));
+
+  const articles = articlesRes.rows.map(a => ({
+    id: Number(a.id), category: a.category, item_name: a.item_name, variant: a.variant || null,
+    unit_metric: a.unit_metric, raw_product_id: a.raw_product_id == null ? null : Number(a.raw_product_id),
+    min_stock: a.min_stock == null ? null : Number(a.min_stock),
+  }));
+  const stockOf = (id) => held.get(id) || { packs: 0, qty: 0 };
+  const isLinked = (a) => a.raw_product_id != null && rawById.has(a.raw_product_id);
+
+  const rows = [];
+
+  // Raw material: one row per raw product, stock from its linked articles.
+  const linkedTo = new Map();
+  for (const a of articles) {
+    if (!isLinked(a)) continue;
+    if (!linkedTo.has(a.raw_product_id)) linkedTo.set(a.raw_product_id, []);
+    linkedTo.get(a.raw_product_id).push(a);
+  }
+  for (const rp of rawProducts) {
+    const linked = (linkedTo.get(rp.id) || []).map(a => {
+      const s = stockOf(a.id);
+      return { id: a.id, label: articleLabel(a), unit_metric: a.unit_metric, packs: s.packs, qty: round3(s.qty), pieces: toPieces(s.qty, a.unit_metric) || 0 };
+    }).sort((x, y) => y.pieces - x.pieces || x.label.localeCompare(y.label));
+    const demand = rawDemand.get(rp.id) || { total: 0, pos: [] };
+    rows.push(finishRow({
+      section: 'raw', kind: 'raw', id: rp.id, label: rp.name, unit: 'pcs',
+      packs: linked.reduce((s, a) => s + a.packs, 0),
+      in_stock: linked.reduce((s, a) => s + a.pieces, 0),
+      demand: demand.total, min_stock: rp.min_stock,
+      articles: linked, pos: demand.pos,
+    }));
+  }
+
+  // Every other article, unless it counts as a raw product.
+  const linkable = [];
+  for (const a of articles) {
+    const s = stockOf(a.id);
+    if (!rawLinkError(a)) {
+      linkable.push({
+        ...a, label: articleLabel(a), packs: s.packs, qty: round3(s.qty), stickered: stickered.has(a.id),
+        raw_product_name: isLinked(a) ? rawById.get(a.raw_product_id).name : null,
+      });
+    }
+    if (isLinked(a)) continue;
+    const demand = articleDemand.get(a.id) || { total: 0, pos: [] };
+    const relevant = stickered.has(a.id) || inRecipe.has(a.id) || demand.total > 0 || a.min_stock != null || s.packs > 0;
+    if (!relevant) continue;
+    rows.push(finishRow({
+      section: sectionOf(a.category), kind: 'article', id: a.id,
+      category: a.category, item_name: a.item_name, variant: a.variant,
+      label: articleLabel(a), unit: a.unit_metric,
+      packs: s.packs, in_stock: s.qty, demand: demand.total, min_stock: a.min_stock, pos: demand.pos,
+    }));
+  }
+
+  return {
+    day, today, rows, linkable, rawProducts,
+    openPoCount: Number(openRes.rows[0].n) || 0,
+    unmapped: unmappedRes.rows,
+  };
+}
+
+// GET /api/stock-status/in-hand -- the read-only page.
 async function inHand(req, res, next) {
   try {
-    const { day, today } = await stockDate();
-    const [held, articlesRes, rawRes, rawDemandRes, articleDemandRes, recipeRes, stickeredRes, openRes, unmappedRes, descRes] = await Promise.all([
-      heldOn(day),
-      db.execute(`SELECT id, category, item_name, variant, unit_metric, raw_product_id, min_stock FROM packaging_raw_materials`),
-      db.execute(`SELECT id, name, min_stock FROM raw_products ORDER BY name COLLATE NOCASE`),
-      db.execute(DEMAND_SQL('product_requirements', 'req.raw_product_id')),
-      db.execute(DEMAND_SQL(ARTICLE_RECIPES, 'req.packaging_raw_material_id')),
-      db.execute(`SELECT packaging_raw_material_id AS id FROM product_packaging_requirements
-                  UNION SELECT packaging_raw_material_id FROM product_barcode_requirements`),
-      db.execute(`SELECT DISTINCT article_id AS id FROM label_batches WHERE generated_at IS NOT NULL`),
-      db.execute(`SELECT COUNT(*) AS n FROM marketplace_pos WHERE status = 'Open'`),
-      // An Open PO line with no vendor-code mapping explodes into nothing, so
-      // its demand is missing from every row. Said out loud, like Procurement.
-      db.execute(`SELECT l.po_id, po.vendor, l.item_code, l.item_desc, l.qty
-                    FROM marketplace_pos po JOIN marketplace_po_lines l ON l.po_id = po.po_id
-                    LEFT JOIN product_vendor_codes pvc ON pvc.vendor = po.vendor AND pvc.vendor_item_code = l.item_code
-                   WHERE po.status = 'Open' AND pvc.id IS NULL
-                   ORDER BY l.po_id, l.line_no`),
-      // The words that decode a raw product's short name: the descriptions of
-      // the SKUs whose recipe holds only it (rawProductLinks.service.js).
-      db.execute(`SELECT r.raw_product_id AS id, p.description FROM product_requirements r
-                    JOIN products p ON p.id = r.product_id
-                   WHERE r.product_id IN (SELECT product_id FROM product_requirements GROUP BY product_id HAVING COUNT(*) = 1)
-                     AND p.description IS NOT NULL`),
-    ]);
+    const items = await loadStockItems();
+    const rows = [...items.rows].sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section) || byNeed(a, b));
+    res.json({
+      stock_date: items.day,
+      today: items.today,
+      open_po_count: items.openPoCount,
+      unmapped_line_count: items.unmapped.length,
+      unmapped_samples: items.unmapped.slice(0, 50),
+      raw_material_category: RAW_MATERIAL_CATEGORY,
+      // Stickered Raw Material articles the recipes cannot see yet -- linked
+      // on Admin -> Purchase Config -> Stock Setup.
+      unlinked_count: items.linkable.filter(a => a.stickered && a.raw_product_name == null).length,
+      rows,
+    });
+  } catch (err) { next(err); }
+}
 
-    const rawDemand = groupDemand(rawDemandRes.rows);
-    const articleDemand = groupDemand(articleDemandRes.rows);
-    const inRecipe = new Set(recipeRes.rows.map(r => Number(r.id)));
-    const stickered = new Set(stickeredRes.rows.map(r => Number(r.id)));
-    const rawById = new Map(rawRes.rows.map(r => [Number(r.id), { id: Number(r.id), name: r.name, descriptions: [] }]));
-    for (const d of descRes.rows) rawById.get(Number(d.id))?.descriptions.push(d.description);
+// GET /api/stock-status/in-transit/stitching -- lots still at Processing,
+// Stitching or Packing with a balance to send on.
+async function inTransitStitching(req, res, next) {
+  try {
+    res.json(listEnvelope(await openLotsSummary()));
+  } catch (err) { next(err); }
+}
 
-    const articles = articlesRes.rows.map(a => ({
-      id: Number(a.id), category: a.category, item_name: a.item_name, variant: a.variant || null,
-      unit_metric: a.unit_metric, raw_product_id: a.raw_product_id == null ? null : Number(a.raw_product_id),
-      min_stock: a.min_stock == null ? null : Number(a.min_stock),
-    }));
-    const stockOf = (id) => held.get(id) || { packs: 0, qty: 0 };
+// GET /api/stock-status/in-transit/purchase-orders -- outbound PO lines not
+// yet fully received, in the line's own unit.
+async function inTransitPurchaseOrders(req, res, next) {
+  try {
+    const { rows: lines } = await db.execute(`
+      SELECT * FROM (
+        SELECT l.id AS line_id, p.id AS po_id, p.po_date, p.status AS po_status,
+               (p.approved_by IS NOT NULL) AS approved, v.name AS vendor_name,
+               l.category, l.item_name, l.variant, l.unit_metric,
+               l.qty, COALESCE(l.short, 0) AS short, ${RECEIVED_SQL} AS received
+          FROM outbound_po_lines l
+          JOIN outbound_pos p     ON p.id = l.po_id
+          JOIN outbound_vendors v ON v.id = p.vendor_id
+         WHERE l.deleted_at IS NULL AND p.status <> 'Deleted'
+      ) WHERE qty - received - short > ${EPSILON}
+      ORDER BY po_date, po_id, item_name COLLATE NOCASE`);
+    res.json(listEnvelope(lines.map(l => ({
+      line_id: Number(l.line_id), po_id: Number(l.po_id), po_date: l.po_date, po_status: l.po_status,
+      approved: Boolean(Number(l.approved)), vendor_name: l.vendor_name,
+      category: l.category, item_name: l.item_name, variant: l.variant || null, unit_metric: l.unit_metric,
+      ordered: round3(l.qty), received: round3(l.received), short: round3(l.short),
+      pending: round3(Number(l.qty) - Number(l.received) - Number(l.short)),
+    }))));
+  } catch (err) { next(err); }
+}
 
-    const rows = [];
+// GET /api/configurations/stock-setup -- Admin -> Purchase Config -> Stock
+// Setup, Purchase Config view.
+//   links     the Raw Material articles that may count as a raw product and
+//             were ever stickered or are linked already -- unlinked first, each
+//             with the server's best guess (rawProductLinks.service.js)
+//   minimums  In Hand's items, each with its minimum
+async function setupList(req, res, next) {
+  try {
+    const [items, { rows: descRows }] = await Promise.all([loadStockItems(), db.execute(SKU_DESCRIPTIONS_SQL)]);
+    const described = new Map(items.rawProducts.map(r => [r.id, { id: r.id, name: r.name, descriptions: [] }]));
+    for (const d of descRows) described.get(Number(d.id))?.descriptions.push(d.description);
+    const keyed = rawProductKeys([...described.values()]);
 
-    // Raw material: one row per raw product, stock from its linked articles.
-    const linkedTo = new Map();
-    for (const a of articles) {
-      if (a.raw_product_id == null || !rawById.has(a.raw_product_id)) continue;
-      if (!linkedTo.has(a.raw_product_id)) linkedTo.set(a.raw_product_id, []);
-      linkedTo.get(a.raw_product_id).push(a);
-    }
-    for (const rp of rawRes.rows) {
-      const id = Number(rp.id);
-      const linked = (linkedTo.get(id) || []).map(a => {
-        const s = stockOf(a.id);
-        return { id: a.id, label: articleLabel(a), unit_metric: a.unit_metric, packs: s.packs, qty: round3(s.qty), pieces: toPieces(s.qty, a.unit_metric) || 0 };
-      }).sort((x, y) => y.pieces - x.pieces || x.label.localeCompare(y.label));
-      const demand = rawDemand.get(id) || { total: 0, pos: [] };
-      rows.push(finishRow({
-        section: 'raw', kind: 'raw', id, label: rp.name, unit: 'pcs',
-        packs: linked.reduce((s, a) => s + a.packs, 0),
-        in_stock: linked.reduce((s, a) => s + a.pieces, 0),
-        demand: demand.total, min_stock: rp.min_stock == null ? null : Number(rp.min_stock),
-        articles: linked, pos: demand.pos,
-      }));
-    }
+    const links = items.linkable
+      .filter(a => a.stickered || a.raw_product_name != null)
+      .map(a => ({
+        id: a.id, category: a.category, item_name: a.item_name, variant: a.variant, unit_metric: a.unit_metric,
+        label: a.label, packs: a.packs, qty: a.qty,
+        raw_product_id: a.raw_product_name != null ? a.raw_product_id : null,
+        raw_product_name: a.raw_product_name,
+        suggested_raw_product_id: a.raw_product_name == null ? suggestRawProduct(a, keyed) : null,
+      }))
+      .sort((x, y) => (x.raw_product_id == null ? 0 : 1) - (y.raw_product_id == null ? 0 : 1) || y.qty - x.qty || byLabel(x, y));
 
-    // Every other article, unless it counts as a raw product: on the page when
-    // it was ever stickered, is in a recipe, has open demand or has a minimum.
-    const unlinked = [];
-    const keyed = rawProductKeys([...rawById.values()]);
-    for (const a of articles) {
-      if (a.raw_product_id != null && rawById.has(a.raw_product_id)) continue;
-      const s = stockOf(a.id);
-      const demand = articleDemand.get(a.id) || { total: 0, pos: [] };
-      const relevant = stickered.has(a.id) || inRecipe.has(a.id) || demand.total > 0 || a.min_stock != null || s.packs > 0;
-      if (!relevant) continue;
-      rows.push(finishRow({
-        section: sectionOf(a.category), kind: 'article', id: a.id,
-        category: a.category, item_name: a.item_name, variant: a.variant,
-        label: articleLabel(a), unit: a.unit_metric,
-        packs: s.packs, in_stock: s.qty, demand: demand.total, min_stock: a.min_stock, pos: demand.pos,
-      }));
-      // A stickered Raw Material article the recipes cannot see yet -- the
-      // Link articles list, with the server's best guess pre-filled.
-      if (stickered.has(a.id) && !rawLinkError(a)) {
-        unlinked.push({
-          id: a.id, category: a.category, item_name: a.item_name, variant: a.variant, unit_metric: a.unit_metric,
-          label: articleLabel(a), packs: s.packs, qty: round3(s.qty),
-          suggested_raw_product_id: suggestRawProduct(a, keyed),
-        });
-      }
-    }
-
-    rows.sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section) || byNeed(a, b));
-    unlinked.sort((a, b) => b.qty - a.qty || a.label.localeCompare(b.label));
+    const minimums = items.rows
+      .map(r => ({
+        section: r.section, kind: r.kind, id: r.id, label: r.label,
+        category: r.kind === 'raw' ? null : r.category, unit: r.unit,
+        packs: r.packs, in_stock: r.in_stock, min_stock: r.min_stock,
+      }))
+      .sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section) || byLabel(a, b));
 
     res.json({
-      stock_date: day,
-      today,
-      open_po_count: Number(openRes.rows[0].n) || 0,
-      unmapped_line_count: unmappedRes.rows.length,
-      unmapped_samples: unmappedRes.rows.slice(0, 50),
-      raw_material_category: RAW_MATERIAL_CATEGORY,
-      raw_products: rawRes.rows.map(r => ({ id: Number(r.id), name: r.name })),
-      rows,
-      unlinked,
+      stock_date: items.day,
+      raw_products: items.rawProducts.map(({ id, name }) => ({ id, name })),
+      links,
+      minimums,
     });
+  } catch (err) { next(err); }
+}
+
+// PATCH /api/configurations/stock-setup/links { links: [{ id, raw_product_id|null }] }
+// Which raw product each article counts as -- many at once, all or none, one
+// audit row per article that actually changed. Purchase Config edit.
+async function saveLinks(req, res, next) {
+  try {
+    const { links } = req.body || {};
+    if (!Array.isArray(links) || links.length === 0) return res.status(400).json({ message: 'links must be a non-empty array' });
+    if (links.length > BULK_LIMIT) return res.status(400).json({ message: `Too many rows; max ${BULK_LIMIT}` });
+
+    const ids = links.map(l => Number(l?.id));
+    if (ids.some(id => !Number.isInteger(id) || id <= 0)) return res.status(400).json({ message: 'Every link needs an article id' });
+    if (new Set(ids).size !== ids.length) return res.status(400).json({ message: 'An article is listed twice' });
+
+    const placeholders = ids.map(() => '?').join(',');
+    const [{ rows: found }, { rows: rawProducts }] = await Promise.all([
+      db.execute({ sql: `SELECT * FROM packaging_raw_materials WHERE id IN (${placeholders})`, args: ids }),
+      db.execute('SELECT id, name FROM raw_products'),
+    ]);
+    const byId = new Map(found.map(a => [Number(a.id), a]));
+    const rawName = new Map(rawProducts.map(rp => [Number(rp.id), rp.name]));
+
+    const changes = [];
+    for (const l of links) {
+      const article = byId.get(Number(l.id));
+      if (!article) return res.status(404).json({ message: 'An article in the list no longer exists' });
+      const label = `${article.item_name}${article.variant ? ` · ${article.variant}` : ''}`;
+      const raw = l.raw_product_id;
+      const rawId = raw == null || String(raw).trim() === '' ? null : Number(raw);
+      if (rawId != null) {
+        if (!rawName.has(rawId)) return res.status(400).json({ message: `${label}: that raw product no longer exists` });
+        const linkError = rawLinkError(article);
+        if (linkError) return res.status(400).json({ message: `${label}: ${linkError}` });
+      }
+      if ((article.raw_product_id == null ? null : Number(article.raw_product_id)) !== rawId) changes.push({ article, rawId, label });
+    }
+
+    const tx = await db.transaction('write');
+    try {
+      for (const { article, rawId, label } of changes) {
+        const { rows: [after] } = await tx.execute({
+          sql: `UPDATE packaging_raw_materials SET raw_product_id = ?, updated_by = ?, updated_at = datetime('now')
+                WHERE id = ? RETURNING *`,
+          args: [rawId, req.user.id, article.id],
+        });
+        await logAction({
+          client: tx,
+          userId: req.user.id,
+          actionType: 'PACKAGING_RAW_MATERIAL_RAW_LINK',
+          description: rawId == null
+            ? `${label} no longer counts as a raw product`
+            : `${label} counts as raw product ${rawName.get(rawId)}`,
+          entityType: 'packaging_raw_material',
+          entityId: article.id,
+          changes: diffFields(article, after, ['raw_product_id']),
+        });
+      }
+      await tx.commit();
+    } catch (e) {
+      await tx.rollback();
+      throw e;
+    }
+    res.json({ updated: changes.length });
   } catch (err) { next(err); }
 }
 
@@ -239,8 +403,9 @@ const MINIMUM_TARGETS = {
   },
 };
 
-// PATCH /api/stock-status/minimum { kind: 'raw'|'article', id, min_stock }
-// Blank clears it. Audited on the item itself, so its history shows the change.
+// PATCH /api/configurations/stock-setup/minimum { kind: 'raw'|'article', id, min_stock }
+// Blank clears it. Audited on the item itself, so its history shows the
+// change. Purchase Config edit.
 async function updateMinimum(req, res, next) {
   try {
     const { kind, id } = req.body || {};
@@ -290,33 +455,7 @@ async function updateMinimum(req, res, next) {
   } catch (err) { next(err); }
 }
 
-// GET /api/stock-status/in-transit
-async function inTransit(req, res, next) {
-  try {
-    const [stitching, { rows: lines }] = await Promise.all([
-      openLotsSummary(),
-      db.execute(`
-        SELECT * FROM (
-          SELECT l.id AS line_id, p.id AS po_id, p.po_date, p.status AS po_status,
-                 (p.approved_by IS NOT NULL) AS approved, v.name AS vendor_name,
-                 l.category, l.item_name, l.variant, l.unit_metric,
-                 l.qty, COALESCE(l.short, 0) AS short, ${RECEIVED_SQL} AS received
-            FROM outbound_po_lines l
-            JOIN outbound_pos p     ON p.id = l.po_id
-            JOIN outbound_vendors v ON v.id = p.vendor_id
-           WHERE l.deleted_at IS NULL AND p.status <> 'Deleted'
-        ) WHERE qty - received - short > ${EPSILON}
-        ORDER BY po_date, po_id, item_name COLLATE NOCASE`),
-    ]);
-    const onOrder = lines.map(l => ({
-      line_id: Number(l.line_id), po_id: Number(l.po_id), po_date: l.po_date, po_status: l.po_status,
-      approved: Boolean(Number(l.approved)), vendor_name: l.vendor_name,
-      category: l.category, item_name: l.item_name, variant: l.variant || null, unit_metric: l.unit_metric,
-      ordered: round3(l.qty), received: round3(l.received), short: round3(l.short),
-      pending: round3(Number(l.qty) - Number(l.received) - Number(l.short)),
-    }));
-    res.json({ stitching, on_order: onOrder });
-  } catch (err) { next(err); }
-}
-
-module.exports = { inHand, updateMinimum, inTransit };
+module.exports = {
+  inHand, inTransitStitching, inTransitPurchaseOrders,
+  setupList, saveLinks, updateMinimum,
+};

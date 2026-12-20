@@ -4,14 +4,13 @@ const { requirePage } = require('../middleware/rbac');
 const c = require('../controllers/stockStatus.controller');
 
 // Stocks -> Stock Status (114). The page belongs to whoever sees Procurement
-// Status -- the client's choice, so no new page key -- and setting a minimum
-// is that page's edit. Linking articles to raw products is Packaging Items'
-// edit, on /api/packaging-raw-materials/raw-links.
+// Status -- the client's choice, so no new page key -- and it is read-only.
+// Its settings (which raw product an article counts as, the minimums) are on
+// Admin -> Purchase Config -> Stock Setup: /api/configurations/stock-setup.
 const canView = requirePage('procurement', 'view');
-const canEdit = requirePage('procurement', 'edit');
 
-router.get('/in-hand',    auth, canView, c.inHand);
-router.get('/in-transit', auth, canView, c.inTransit);
-router.patch('/minimum',  auth, canEdit, c.updateMinimum);
+router.get('/in-hand',                     auth, canView, c.inHand);
+router.get('/in-transit/stitching',        auth, canView, c.inTransitStitching);
+router.get('/in-transit/purchase-orders',  auth, canView, c.inTransitPurchaseOrders);
 
 module.exports = router;

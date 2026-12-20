@@ -3,7 +3,7 @@ const { logAction, diffFields } = require('../services/auditLog.service');
 const { pairKey, normText, loadOutboundProducts } = require('../services/outboundProducts.service');
 const { rawLinkError } = require('../services/stockStatus.service');
 
-const PACKAGING_RAW_MATERIAL_FIELDS = ['category', 'item_name', 'variant', 'unit_metric', 'raw_product_id'];
+const PACKAGING_RAW_MATERIAL_FIELDS = ['category', 'item_name', 'variant', 'unit_metric'];
 const BULK_LIMIT = 2000;
 
 // '' is the canonical "no variant" in the DB (a nullable variant would break
@@ -89,31 +89,15 @@ async function stockRateCount(id) {
 const stockRateMessage = (category, itemName, variant) =>
   `Cannot delete "${category} / ${itemName}${variant ? ` / ${variant}` : ''}" — it has stock rates.`;
 
-// COUNTS AS (migration 114): the raw product whose stock this article is, so
-// the Stock Status page can set stickered stock against the SKU recipes, which
-// count raw products. Only a Raw Material article counted in dozens or pieces
-// may link (rawLinkError, stockStatus.service.js). Returns [id|null, error].
-// `undefined` in means "not sent", and comes back as undefined: keep what is.
-async function resolveRawProductId(value) {
-  if (value === undefined) return [undefined, null];
-  if (value === null || String(value).trim() === '') return [null, null];
-  const id = Number(value);
-  if (!Number.isInteger(id) || id <= 0) return [null, 'Counts as must be a raw product'];
-  const { rows } = await db.execute({ sql: 'SELECT id FROM raw_products WHERE id = ?', args: [id] });
-  if (!rows.length) return [null, 'That raw product no longer exists'];
-  return [id, null];
-}
-
 async function list(req, res, next) {
   try {
     // Two queries plus a JS join rather than GROUP_CONCAT: SQLite forbids a
     // custom separator with DISTINCT, and vendor names can contain commas.
     const [{ rows }, { rows: mappings }] = await Promise.all([
       db.execute(`
-        SELECT prm.*, u.name AS updated_by_name, rp.name AS raw_product_name
+        SELECT prm.*, u.name AS updated_by_name
         FROM packaging_raw_materials prm
         LEFT JOIN users u ON u.id = prm.updated_by
-        LEFT JOIN raw_products rp ON rp.id = prm.raw_product_id
         ORDER BY prm.category COLLATE NOCASE, prm.item_name COLLATE NOCASE, prm.variant COLLATE NOCASE
       `),
       db.execute(`
@@ -158,17 +142,10 @@ async function create(req, res, next) {
     const itemName = listed.item_name;
     const unitMetric = listed.unit_metric;
 
-    const [rawProductId, rawError] = await resolveRawProductId(req.body.raw_product_id);
-    if (rawError) return res.status(400).json({ message: rawError });
-    if (rawProductId != null) {
-      const linkError = rawLinkError({ category, unit_metric: unitMetric });
-      if (linkError) return res.status(400).json({ message: linkError });
-    }
-
     const { rows } = await db.execute({
-      sql: `INSERT INTO packaging_raw_materials (category, item_name, variant, unit_metric, raw_product_id, updated_by, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, datetime('now')) RETURNING *`,
-      args: [category, itemName, variant, unitMetric, rawProductId ?? null, req.user.id],
+      sql: `INSERT INTO packaging_raw_materials (category, item_name, variant, unit_metric, updated_by, updated_at)
+            VALUES (?, ?, ?, ?, ?, datetime('now')) RETURNING *`,
+      args: [category, itemName, variant, unitMetric, req.user.id],
     });
     await logAction({
       userId: req.user.id,
@@ -215,14 +192,18 @@ async function update(req, res, next) {
     const itemName = listed.item_name;
     const unitMetric = listed.unit_metric;
 
-    // Counts as: the one sent, else the one it has. A recategorised article, or
-    // one moved to a unit that is not dozens or pieces, cannot keep a link.
-    const [sentRawId, rawError] = await resolveRawProductId(req.body.raw_product_id);
-    if (rawError) return res.status(400).json({ message: rawError });
-    const rawProductId = sentRawId === undefined ? existing[0].raw_product_id : sentRawId;
-    if (rawProductId != null) {
-      const linkError = rawLinkError({ category, unit_metric: unitMetric });
-      if (linkError) return res.status(400).json({ message: linkError });
+    // COUNTS AS (114): an article linked to a raw product -- on Admin ->
+    // Purchase Config -> Stock Setup, never here -- must stay one that can be:
+    // a Raw Material article counted in dozens or pieces (rawLinkError).
+    // Moving it out of Raw Material, or to another unit, would leave Stock
+    // Status counting it as stock it no longer is.
+    if (existing[0].raw_product_id != null && rawLinkError({ category, unit_metric: unitMetric })) {
+      const { rows: linked } = await db.execute({ sql: 'SELECT name FROM raw_products WHERE id = ?', args: [existing[0].raw_product_id] });
+      if (linked.length) {
+        return res.status(400).json({
+          message: `${existing[0].item_name}${existing[0].variant ? ` · ${existing[0].variant}` : ''} counts as ${linked[0].name} — unlink it under Admin → Purchase Config → Stock Setup first`,
+        });
+      }
     }
 
     // Only a change to the (category, item_name, variant) identity can orphan
@@ -238,10 +219,9 @@ async function update(req, res, next) {
     try {
       ({ rows } = await tx.execute({
         sql: `UPDATE packaging_raw_materials
-              SET category = ?, item_name = ?, variant = ?, unit_metric = ?, raw_product_id = ?,
-                  updated_by = ?, updated_at = datetime('now')
+              SET category = ?, item_name = ?, variant = ?, unit_metric = ?, updated_by = ?, updated_at = datetime('now')
               WHERE id = ? RETURNING *`,
-        args: [category, itemName, variant, unitMetric, rawProductId ?? null, req.user.id, id],
+        args: [category, itemName, variant, unitMetric, req.user.id, id],
       }));
 
       if (identityChanged) {
@@ -369,14 +349,11 @@ async function bulkUpsert(req, res, next) {
       return res.status(400).json({ message: `Too many rows; max ${BULK_LIMIT}` });
     }
 
-    const [{ rows: existing }, master, { rows: rawProducts }] = await Promise.all([
+    const [{ rows: existing }, master] = await Promise.all([
       db.execute('SELECT category, item_name, variant FROM packaging_raw_materials'),
       loadOutboundProducts(),
-      db.execute('SELECT id, name FROM raw_products'),
     ]);
     const existingKeys = new Set(existing.map(e => tripleKey(e.category, e.item_name, e.variant)));
-    // The counts_as column (114) names a raw product; matched ignoring case.
-    const rawIdByName = new Map(rawProducts.map(rp => [normText(rp.name).toLowerCase(), rp.id]));
 
     const skipped = [];
     let inserted = 0;
@@ -400,31 +377,17 @@ async function bulkUpsert(req, res, next) {
       const itemName = listed.item_name;
       const unitMetric = listed.unit_metric;
 
-      // counts_as: a name sets the link. Blank or absent leaves it as it is --
-      // the upload modal sends every template column on every row, blank when
-      // the sheet has no such column, so blank cannot mean "clear" without an
-      // old sheet wiping links. Unlinking is the edit form's job.
-      const setsLink = normText(r.counts_as) !== '';
-      let rawProductId = null;
-      if (setsLink) {
-        rawProductId = rawIdByName.get(normText(r.counts_as).toLowerCase()) ?? null;
-        if (rawProductId == null) { skipped.push({ row: i + 2, reason: `Unknown raw product "${normText(r.counts_as)}" in counts_as` }); continue; }
-        const linkError = rawLinkError({ category, unit_metric: unitMetric });
-        if (linkError) { skipped.push({ row: i + 2, reason: linkError }); continue; }
-      }
-
       const key = tripleKey(category, itemName, variant);
       const isUpdate = existingKeys.has(key);
       try {
         await db.execute({
-          sql: `INSERT INTO packaging_raw_materials (category, item_name, variant, unit_metric, raw_product_id, updated_by, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+          sql: `INSERT INTO packaging_raw_materials (category, item_name, variant, unit_metric, updated_by, updated_at)
+                VALUES (?, ?, ?, ?, ?, datetime('now'))
                 ON CONFLICT(category, item_name, variant) DO UPDATE SET
-                  unit_metric = excluded.unit_metric,${setsLink ? `
-                  raw_product_id = excluded.raw_product_id,` : ''}
+                  unit_metric = excluded.unit_metric,
                   updated_by = excluded.updated_by,
                   updated_at = excluded.updated_at`,
-          args: [category, itemName, variant, unitMetric, rawProductId, req.user.id],
+          args: [category, itemName, variant, unitMetric, req.user.id],
         });
         if (isUpdate) updated++;
         else { inserted++; existingKeys.add(key); }
@@ -445,69 +408,4 @@ async function bulkUpsert(req, res, next) {
   } catch (err) { next(err); }
 }
 
-// PATCH /api/packaging-raw-materials/raw-links { links: [{ id, raw_product_id|null }] }
-// The Stock Status page's Link articles review (114): many articles at once,
-// all or none, one audit row per article that actually changed.
-async function rawLinks(req, res, next) {
-  try {
-    const { links } = req.body || {};
-    if (!Array.isArray(links) || links.length === 0) return res.status(400).json({ message: 'links must be a non-empty array' });
-    if (links.length > BULK_LIMIT) return res.status(400).json({ message: `Too many rows; max ${BULK_LIMIT}` });
-
-    const ids = links.map(l => Number(l?.id));
-    if (ids.some(id => !Number.isInteger(id) || id <= 0)) return res.status(400).json({ message: 'Every link needs an article id' });
-    if (new Set(ids).size !== ids.length) return res.status(400).json({ message: 'An article is listed twice' });
-
-    const placeholders = ids.map(() => '?').join(',');
-    const [{ rows: found }, { rows: rawProducts }] = await Promise.all([
-      db.execute({ sql: `SELECT * FROM packaging_raw_materials WHERE id IN (${placeholders})`, args: ids }),
-      db.execute('SELECT id, name FROM raw_products'),
-    ]);
-    const byId = new Map(found.map(a => [Number(a.id), a]));
-    const rawName = new Map(rawProducts.map(rp => [Number(rp.id), rp.name]));
-
-    const changes = [];
-    for (const l of links) {
-      const article = byId.get(Number(l.id));
-      if (!article) return res.status(404).json({ message: 'An article in the list no longer exists' });
-      const label = `${article.item_name}${article.variant ? ` · ${article.variant}` : ''}`;
-      const raw = l.raw_product_id;
-      const rawId = raw == null || String(raw).trim() === '' ? null : Number(raw);
-      if (rawId != null) {
-        if (!rawName.has(rawId)) return res.status(400).json({ message: `${label}: that raw product no longer exists` });
-        const linkError = rawLinkError(article);
-        if (linkError) return res.status(400).json({ message: `${label}: ${linkError}` });
-      }
-      if ((article.raw_product_id == null ? null : Number(article.raw_product_id)) !== rawId) changes.push({ article, rawId, label });
-    }
-
-    const tx = await db.transaction('write');
-    try {
-      for (const { article, rawId, label } of changes) {
-        const { rows: [after] } = await tx.execute({
-          sql: `UPDATE packaging_raw_materials SET raw_product_id = ?, updated_by = ?, updated_at = datetime('now')
-                WHERE id = ? RETURNING *`,
-          args: [rawId, req.user.id, article.id],
-        });
-        await logAction({
-          client: tx,
-          userId: req.user.id,
-          actionType: 'PACKAGING_RAW_MATERIAL_RAW_LINK',
-          description: rawId == null
-            ? `${label} no longer counts as a raw product`
-            : `${label} counts as raw product ${rawName.get(rawId)}`,
-          entityType: 'packaging_raw_material',
-          entityId: article.id,
-          changes: diffFields(article, after, ['raw_product_id']),
-        });
-      }
-      await tx.commit();
-    } catch (e) {
-      await tx.rollback();
-      throw e;
-    }
-    res.json({ updated: changes.length });
-  } catch (err) { next(err); }
-}
-
-module.exports = { list, create, update, remove, bulkDelete, bulkUpsert, rawLinks };
+module.exports = { list, create, update, remove, bulkDelete, bulkUpsert };
