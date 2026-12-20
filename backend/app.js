@@ -65,6 +65,8 @@ app.use('/api/label-batches', require('./src/routes/labelBatches.routes'));
 app.use('/api/stock',        require('./src/routes/stockReports.routes'));
 // The stock rate card (109): rupees per article unit, Admin/Owner only.
 app.use('/api/stock-rates',  require('./src/routes/stockRates.routes'));
+// Stock Status (114): T-1 stock against open POs, and what is in transit.
+app.use('/api/stock-status', require('./src/routes/stockStatus.routes'));
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 

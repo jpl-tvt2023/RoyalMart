@@ -206,9 +206,10 @@ const HISTORY_PAGES = {
   procurement_packaging_batch: ['procurement'],
   procurement_barcode_batch: ['procurement'],
   product: ['products'],
-  raw_product: ['products'],
+  // + procurement: Stock Status (114) sets their minimums from that page.
+  raw_product: ['products', 'procurement'],
   product_vendor_code: ['products'],
-  packaging_raw_material: ['packaging'],
+  packaging_raw_material: ['packaging', 'procurement'],
   outbound_vendor: ['outbound_vendors'],
   city: ['masters'],
   vendor: ['masters'],

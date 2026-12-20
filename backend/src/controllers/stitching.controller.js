@@ -2,7 +2,7 @@ const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
 const { userHasRole } = require('../services/userRoles.service');
 const {
-  STAGES, OPEN_STATUSES, EPSILON, isValidStage, nextStage,
+  STAGES, STATUS, OPEN_STATUSES, EPSILON, isValidStage, nextStage,
   EXIT_STAGE, STOCK_STAGE, stageLabel, destinationsFor, canSendTo,
   countsDozens, balanceUnitFor, DOZEN_STAGES, stageRateUnit, metresPerDozen,
   PARTY_USE_STAGES, CHALLAN_TYPES, isValidPartyUse, isValidChallanType,
@@ -670,6 +670,50 @@ async function stageCounts(req, res, next) {
     }
     res.json({ counts, warehouses });
   } catch (err) { next(err); }
+}
+
+// WORK IN PROGRESS for the Stock Status page's In Transit tab (114, client
+// 2026-12-20): what is still at Processing, Stitching or Packing with a balance
+// to send on -- Pending or Partial lots -- per article, stage and the party
+// holding it. A warehouse lot is stock (and stickered at the Barcode Station),
+// and a Third Party lot is sold, so neither is in transit. Reuses
+// LOTS_CTE/LOT_SELECT untouched, like stageCounts, so the figures can never
+// disagree with the Stitching page. Balance is in the stage's unit: metres at
+// Processing, dozens after (balanceUnitFor).
+const IN_TRANSIT_STAGES = STAGES.filter(s => s !== STOCK_STAGE && s !== EXIT_STAGE);
+const IN_TRANSIT_STATUSES = [STATUS.PENDING, STATUS.PARTIAL];
+
+async function openLotsSummary() {
+  const stagePh = IN_TRANSIT_STAGES.map(() => '?').join(',');
+  const statusPh = IN_TRANSIT_STATUSES.map(() => '?').join(',');
+  const { rows } = await db.execute({
+    sql: `${LOTS_CTE}
+          SELECT category, item_name, variant, stage, stage_party_name,
+                 ROUND(SUM(balance), 2) AS balance, COUNT(*) AS lots, MIN(created_at) AS oldest
+          FROM (${LOT_SELECT} WHERE write_off_reason IS NULL)
+          WHERE status IN (${statusPh}) AND stage IN (${stagePh})
+          GROUP BY category, item_name, COALESCE(variant, ''), stage, COALESCE(stage_party_name, '')
+          ORDER BY item_name COLLATE NOCASE, variant COLLATE NOCASE, stage, stage_party_name COLLATE NOCASE`,
+    args: [...IN_TRANSIT_STATUSES, ...IN_TRANSIT_STAGES],
+  });
+  // Chain order, so Processing reads before Stitching before Packing.
+  const rank = (stage) => IN_TRANSIT_STAGES.indexOf(stage);
+  return rows
+    .map(r => ({
+      category: r.category,
+      item_name: r.item_name,
+      variant: r.variant || null,
+      stage: r.stage,
+      stage_party_name: r.stage_party_name || null,
+      balance: Number(r.balance) || 0,
+      balance_unit: balanceUnitFor(r.stage),
+      lots: Number(r.lots) || 0,
+      oldest: r.oldest,
+    }))
+    .sort((a, b) => String(a.item_name).localeCompare(String(b.item_name), undefined, { sensitivity: 'base' })
+      || String(a.variant || '').localeCompare(String(b.variant || ''), undefined, { sensitivity: 'base' })
+      || rank(a.stage) - rank(b.stage)
+      || String(a.stage_party_name || '').localeCompare(String(b.stage_party_name || ''), undefined, { sensitivity: 'base' }));
 }
 
 // GET /api/stitching/parties?use=Stitching — the party dropdown for a lot's
@@ -2320,7 +2364,7 @@ async function journey(req, res, next) {
 }
 
 module.exports = {
-  list, listParties, stageCounts, journey,
+  list, listParties, stageCounts, journey, openLotsSummary, IN_TRANSIT_STAGES,
   create, writeOff, update, remove, restore, removeChallan, close, reopen, setStage,
   NONE_SELECTED,
 };
