@@ -2,7 +2,7 @@ import {
   LayoutDashboard, ClipboardList, Package, Truck, ClipboardCheck, Timer,
   Tag, Settings, Users, SlidersHorizontal,
   ShoppingCart, PackageSearch, PackageOpen, Send, Store, Building2, Boxes, Scissors, Undo2, IndianRupee, Warehouse,
-  ShieldCheck,
+  ShieldCheck, Gauge,
 } from 'lucide-react';
 import { PAGE, userCan } from './permissions';
 
@@ -141,6 +141,14 @@ export const NAV = [
         icon: Boxes,
         description: 'Stickered stock from the daily counts, today or on any past day',
         page: [PAGE.STOCK, PAGE.STOCK_VALUE],
+      },
+      {
+        // Stock Status (114): the page whoever sees Procurement Status sees.
+        label: 'Stock Status',
+        path: '/stock/status',
+        icon: Gauge,
+        description: 'Stock against open POs — what is short or below its minimum — and what is in transit',
+        page: PAGE.PROCUREMENT,
       },
       {
         label: 'Stock Rates',

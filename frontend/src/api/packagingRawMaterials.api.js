@@ -6,3 +6,11 @@ export const updatePackagingRawMaterial     = (id, data) => api.put(`/packaging-
 export const deletePackagingRawMaterial     = (id)       => api.delete(`/packaging-raw-materials/${id}`);
 export const bulkDeletePackagingRawMaterials = (ids)     => api.post('/packaging-raw-materials/bulk-delete', { ids });
 export const bulkUpsertPackagingRawMaterials = (rows)    => api.post('/packaging-raw-materials/bulk', { rows });
+
+// Stock Status's Link articles review (114): which raw product each article
+// counts as. links: [{ id, raw_product_id | null }]. Preferred style: returns
+// the payload ({ updated }), not the axios response.
+export async function saveRawLinks(links) {
+  const { data } = await api.patch('/packaging-raw-materials/raw-links', { links });
+  return data;
+}

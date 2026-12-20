@@ -2206,4 +2206,7 @@ async function restoreReceipt(req, res, next) {
 module.exports = {
   list, getItemNameCounts, getOne, create, update, remove, restore,
   updateLineShort, createReceipt, updateReceipt, deleteReceipt, restoreReceipt,
+  // What a line has received in its own unit, correlated on `l` -- read by the
+  // Stock Status page's On order list (114), so "received" means one thing.
+  RECEIVED_SQL,
 };

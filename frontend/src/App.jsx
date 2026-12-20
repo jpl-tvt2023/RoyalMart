@@ -30,6 +30,7 @@ import BarcodeStationPage from './pages/BarcodeStation/BarcodeStationPage';
 import LabelPrintPage from './pages/BarcodeStation/LabelPrintPage';
 import StockPage from './pages/Stock/StockPage';
 import StockRatesPage from './pages/StockRates/StockRatesPage';
+import StockStatusPage from './pages/StockStatus/StockStatusPage';
 import { PAGE } from './utils/permissions';
 import RolesPermissions from './pages/admin/RolesPermissions';
 
@@ -153,6 +154,11 @@ export default function App() {
           {/* The stock rate card (109): rupees per article, Admin/Owner only. */}
           <Route path="/stock/rates" element={
             <ProtectedRoute adminOnly><StockRatesPage /></ProtectedRoute>
+          } />
+          {/* Stock Status (114): T-1 stock against open POs, and what is in
+              transit. Whoever sees Procurement Status sees it -- no key of its own. */}
+          <Route path="/stock/status" element={
+            <ProtectedRoute page={PAGE.PROCUREMENT}><StockStatusPage /></ProtectedRoute>
           } />
 
           {/* Legacy routes redirect to current ones */}

@@ -360,6 +360,27 @@ is offered on the receipt, and the line keeps counting in its own unit.
 - [ ] A line whose article has no Receive in (e.g. Handkerchief doz) still shows
       UM greyed out. Challans look exactly as before.
 
+## Write off and Rollover on a challan (migration 113)
+
+Add Challan now has a **Qty difference** panel, like a PO receipt, measured
+against what is left on the lot.
+
+- [ ] A Packing lot holding 100 dz: send 98. The panel reads −2 dz, and only
+      **Write off** is enabled. Tick it, give the reason "shortage", and Send.
+      The toast says "2 dozen written off". The lot reads **Forwarded** with 0
+      left, and a "Written off 2 — shortage" row sits under it, withdrawable on
+      its own.
+- [ ] The same, unticked: the lot keeps 2 dz (Partial), as before.
+- [ ] A Stitching lot of 40 dz: send 42 to Packing. Without a tick, it is refused
+      ("only 40 dozen is left"). Tick **Rollover**: it needs a reason, then
+      saves. The lot shows **0** left (not −2), and the challan row reads
+      "Rolled over — <reason>".
+- [ ] Out of Processing in metres: send 980 m from a 1,000 m lot with Write off,
+      which writes off 20 m.
+- [ ] Edit Challan Line on the rolled-over challan: there is no panel, just a
+      read-only "Rolled over when this challan was entered". Lowering the
+      quantity saves, and raising it past what it sent is refused.
+
 ## Copy issues (not functional bugs — flag, don't spend test time here)
 
 - [ ] `frontend/src/utils/roles.js`: the "Purchase Orders" nav item
