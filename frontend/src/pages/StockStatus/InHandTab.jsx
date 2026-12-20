@@ -21,7 +21,8 @@ import { downloadRows, dozensOf, fmt, qty, toastMessage } from './stockStatusHel
 //
 // READ-ONLY (client 2026-12-20): which raw product an article counts as, and
 // the minimums, are set on Admin -> Purchase Config -> Stock Setup, linked from
-// here for whoever can open it.
+// here for whoever can open it. A minimum is an article's (2026-12-21), so a
+// raw product's is its linked articles', added up in pieces.
 
 // Purchase Config, opened on its Stock Setup tab.
 const STOCK_SETUP_PATH = '/admin/purchase-config?tab=stockSetup';
@@ -275,6 +276,7 @@ export default function InHandTab() {
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">
                         {r.min_stock == null ? <span className="text-gray-300">—</span> : qty(r.min_stock, r.unit)}
+                        {r.kind === 'raw' && r.min_stock != null && <span className="block text-xs text-gray-400">{fmt(dozensOf(r.min_stock))} dz</span>}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap"><Badge color={STATUS_BADGE[r.status]}>{r.status}</Badge></td>
                     </tr>
@@ -318,6 +320,9 @@ function RowDetail({ row, stockDate }) {
                     <td className="py-1.5 pr-2 text-right tabular-nums text-gray-500">{fmt(a.packs)} pack{a.packs !== 1 ? 's' : ''}</td>
                     <td className="py-1.5 pr-2 text-right tabular-nums text-gray-500">{qty(a.qty, a.unit_metric)}</td>
                     <td className="py-1.5 text-right tabular-nums font-medium text-[#003049]">{qty(a.pieces, 'pcs')}</td>
+                    <td className="py-1.5 pl-3 text-right tabular-nums text-gray-400 whitespace-nowrap">
+                      {a.min_stock == null ? '' : `min ${qty(a.min_stock, a.unit_metric)}`}
+                    </td>
                   </tr>
                 ))}
               </tbody>

@@ -2,26 +2,22 @@ import api from './axios';
 
 // Admin -> Purchase Config -> Stock Setup (migration 114) --
 // /api/configurations/stock-setup, Purchase Config's own See / Edit. What
-// Stocks -> Stock Status reads: which raw product each stickered Raw Material
-// article counts as, and the minimum stock per item.
+// Stocks -> Stock Status reads, as one table of articles: which raw product
+// each Raw Material article counts as, and each article's minimum, in its own
+// unit (a raw product's minimum is its linked articles', added up).
 
-// { stock_date, raw_products: [{ id, name }], links, minimums } -- links carry
-// raw_product_id / raw_product_name and, when unlinked, the server's
-// suggested_raw_product_id; minimums carry section, kind, id, unit, in_stock,
-// min_stock.
+// { stock_date, raw_products: [{ id, name }], rows } -- one row per article:
+// section, label, category, unit_metric, packs / qty (the last finished
+// count), linkable, raw_product_id / raw_product_name, suggested_raw_product_id
+// (unlinked and linkable only) and min_stock.
 export async function getStockSetup() {
   const { data } = await api.get('/configurations/stock-setup');
   return data;
 }
 
-// links: [{ id, raw_product_id | null }] -- all or none. Returns { updated }.
-export async function saveStockLinks(links) {
-  const { data } = await api.patch('/configurations/stock-setup/links', { links });
-  return data;
-}
-
-// { kind: 'raw' | 'article', id, min_stock } -- blank clears it.
-export async function updateStockMinimum(body) {
-  const { data } = await api.patch('/configurations/stock-setup/minimum', body);
+// rows: [{ id, raw_product_id?, min_stock? }] -- only what changed; a field
+// left out is left alone. All or none. Returns { updated }.
+export async function saveStockSetup(rows) {
+  const { data } = await api.patch('/configurations/stock-setup', { rows });
   return data;
 }
