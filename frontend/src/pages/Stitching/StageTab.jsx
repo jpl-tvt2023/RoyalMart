@@ -398,6 +398,15 @@ function OutgoingRows({ lot, columnCount, onEdit, onRemove, canEdit = true }) {
           <span className="text-gray-400">bill <span className="font-mono text-gray-600">{c.outbound_bill_no}</span></span>
         </>
       )}
+      {/* Sent more than the lot held, accepted with this reason (113). On
+          every line of the challan, so the head of any of them can say it. */}
+      {c.rollover_reason && (
+        <>
+          <Dot />
+          <span className="text-amber-600 font-medium">Rolled over</span>
+          <span className="text-gray-500">{c.rollover_reason}</span>
+        </>
+      )}
     </>
   );
 

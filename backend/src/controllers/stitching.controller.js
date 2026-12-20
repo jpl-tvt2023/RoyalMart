@@ -10,7 +10,7 @@ const {
   umKind,
   partyTag, rateTotal,
   statusSql, moneyError, qtyError, challanError,
-  revertReasonError, writeOffReasonError,
+  revertReasonError, writeOffReasonError, challanDiffError,
 } = require('../services/stitching.service');
 
 // The dozen stages as a SQL list, built from the constant so the two can never
@@ -165,6 +165,8 @@ WITH lots AS (
     r.closed_at AS closed_at, r.closed_by AS closed_by, clb.name AS closed_by_name,
     -- An origin lot arrived on a PO, so it was never written off by us.
     NULL AS write_off_reason,
+    -- Nor sent on a challan, so nothing on it was ever rolled over (113).
+    NULL AS rollover_reason,
     r.id AS origin_receipt_id, NULL AS parent_src, NULL AS parent_id,
     COALESCE((SELECT SUM(CASE WHEN COALESCE(sp.stage, r.direct_stage) IN (${DOZEN_STAGES_SQL}) THEN c.sent_dozens ELSE c.sent_qty END)
                 FROM stitching_entries c
@@ -241,6 +243,9 @@ WITH lots AS (
     -- Present means this row is a write-off rather than a dispatch. One column,
     -- no flag, the way 071 tells a withdrawal from a plain delete.
     e.write_off_reason AS write_off_reason,
+    -- Present means this challan sent MORE than its lot held, accepted with
+    -- this reason (113). On every line of the challan, like its header.
+    e.rollover_reason AS rollover_reason,
     e.origin_receipt_id AS origin_receipt_id,
     CASE WHEN e.parent_receipt_id IS NOT NULL THEN 'receipt' ELSE 'entry' END AS parent_src,
     COALESCE(e.parent_receipt_id, e.parent_entry_id) AS parent_id,
@@ -282,7 +287,9 @@ const LOT_SELECT = `
          -- write-off form hands this figure to the browser as the input's max,
          -- which then refused the very 0.01 the page displayed as available.
          -- Status is computed from qty_basis and forwarded, not from this.
-         ROUND(qty_basis - forwarded, 2) AS balance,
+         -- Never below 0: a challan that ROLLED OVER (113) sent more than the
+         -- lot held, which leaves nothing, not a negative -- balanceOf's twin.
+         MAX(ROUND(qty_basis - forwarded, 2), 0) AS balance,
          -- What was sent but never arrived. NULL on an origin lot, which nobody
          -- sent, which is why it renders blank rather than as a zero.
          sent_qty - received_qty AS short,
@@ -1228,14 +1235,25 @@ async function create(req, res, next) {
       });
     }
 
-    // Every row draws on the same parent, so it is their SUM that must fit.
+    // Every row draws on the same parent, so it is their SUM that must fit --
+    // unless the excess is ROLLED OVER (113): accepted, with a reason.
     const totalSent = round2(rows.reduce((s, r) => s + Number(parentDozen ? r.sentDozens : r.sentQty), 0));
     const unit = parentDozen ? ' dozen' : 'm';
-    if (totalSent - Number(parent.balance) > EPSILON) {
+    const diffAction = trimOrNull(req.body?.qty_diff_action);
+    if (totalSent - Number(parent.balance) > EPSILON && diffAction !== 'rollover') {
       return res.status(400).json({
         message: `Cannot send ${totalSent}${unit} — only ${parent.balance}${unit} is left on this lot`,
       });
     }
+    // WRITE OFF or ROLLOVER (113): what this challan sends against what is
+    // left on the lot. Exactly one box fits the difference, and it needs a
+    // reason. Decided here, once -- an edit never re-opens it.
+    const diff = round2(totalSent - Number(parent.balance));
+    const diffError = challanDiffError(diffAction, diff, req.body?.qty_diff_reason);
+    if (diffError) return res.status(400).json({ message: diffError });
+    const diffReason = diffAction ? String(req.body.qty_diff_reason).trim() : null;
+    const rolloverReason = diffAction === 'rollover' ? diffReason : null;
+    const writtenOff = diffAction === 'write_off' ? round2(-diff) : null;
 
     const originReceiptId = parentSrc === 'receipt' ? parent.id : parent.origin_receipt_id;
     const partyName = trimOrNull(req.body.party_name);
@@ -1290,8 +1308,8 @@ async function create(req, res, next) {
                    incoming_prefix_id, incoming_no,
                    sent_qty, received_qty, sent_dozens, received_dozens,
                    fresh_dozens, second_dozens, third_dozens,
-                   process_rate, rate_unit, checked_by, created_by, updated_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   process_rate, rate_unit, checked_by, rollover_reason, created_by, updated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 RETURNING id`,
           args: [
             targetStage, originReceiptId,
@@ -1301,7 +1319,7 @@ async function create(req, res, next) {
             numbering.prefixId, numbering.incomingNo,
             r.sentQty, r.receivedQty, r.sentDozens, r.receivedDozens,
             r.cols.fresh_dozens, r.cols.second_dozens, r.cols.third_dozens,
-            processRate, rateUnit, checkedBy,
+            processRate, rateUnit, checkedBy, rolloverReason,
             req.user.id, req.user.id,
           ],
         });
@@ -1320,15 +1338,26 @@ async function create(req, res, next) {
           description: `Challan ${challanNo}${rows.length > 1 ? ` line ${i + 1}` : ''} (${what}): `
             + `sent ${sentText} from ${parent.stage} to ${targetLabel} for ${describeLot(parent)} by ${partyName}`
             + (parentDozen ? '' : `, ${r.receivedQty}m back as ${r.receivedDozens} dozen`)
-            + (short > EPSILON ? ` with ${short}m short` : ''),
+            + (short > EPSILON ? ` with ${short}m short` : '')
+            + (rolloverReason ? `, rolled over ${diff}${unit} more than the lot held — ${rolloverReason}` : ''),
           entityType: 'stitching_entry',
           entityId: inserted[0].id,
           entityRef: challanNo,
         });
       }
+      // The rest of the lot, written off in the same save -- the very row the
+      // lot's own Write off makes, so it reads and withdraws the same way.
+      if (writtenOff != null) {
+        await insertWriteOff(tx, {
+          parentSrc, parent, qty: writtenOff, reason: diffReason, userId: req.user.id, challanNo,
+        });
+      }
       await applyStageSync(tx, syncPlan, req.user.id);
       await tx.commit();
-      res.status(201).json({ id: ids[0], ids, stage: targetStage, warehouse_id: warehouse?.id ?? null });
+      res.status(201).json({
+        id: ids[0], ids, stage: targetStage, warehouse_id: warehouse?.id ?? null,
+        written_off: writtenOff, rolled_over: rolloverReason ? diff : null,
+      });
     } catch (e) { await tx.rollback(); throw e; }
   } catch (err) { next(err); }
 }
@@ -1554,6 +1583,46 @@ async function setStage(req, res, next) {
 // this cheap -- the parent's balance falls through the same `forwarded` sum that
 // challans use. Which column depends on the parent's unit: sent_qty (metres) out
 // of a Processing lot, sent_dozens out of one that counts dozens.
+// One write-off row against a lot, inside the caller's transaction: the lot's
+// own Write off, and a challan that writes off what it leaves behind (113).
+// One copy, so the two cannot drift into different rows. Returns the new id.
+async function insertWriteOff(tx, { parentSrc, parent, qty, reason, userId, challanNo = null }) {
+  const parentDozen = countsDozens(parent.stage);
+  const unit = parentDozen ? ' dozen' : 'm';
+  const originReceiptId = parentSrc === 'receipt' ? parent.id : parent.origin_receipt_id;
+  const { rows: inserted } = await tx.execute({
+    // Stage is the parent's: the material never moved. party_name likewise --
+    // the column is NOT NULL, and where it was when it was lost is the truest
+    // thing there is to record.
+    sql: `INSERT INTO stitching_entries
+            (stage, origin_receipt_id, parent_receipt_id, parent_entry_id, party_name,
+             sent_qty, received_qty, sent_dozens, received_dozens, write_off_reason,
+             created_by, updated_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+    args: [
+      parent.stage, originReceiptId,
+      parentSrc === 'receipt' ? parent.id : null,
+      parentSrc === 'entry' ? parent.id : null,
+      parent.party_name,
+      parentDozen ? null : qty, parentDozen ? null : 0,
+      parentDozen ? qty : null, parentDozen ? 0 : null,
+      reason,
+      userId, userId,
+    ],
+  });
+  await logAction({
+    client: tx,
+    userId,
+    actionType: 'STITCHING_WRITE_OFF',
+    description: `Wrote off ${qty}${unit} at ${stageLabel(parent.stage, parent.warehouse_name)} for ${describeLot(parent)}`
+      + (challanNo ? ` with challan ${challanNo}` : '') + ` — ${reason}`,
+    entityType: 'stitching_entry',
+    entityId: inserted[0].id,
+    entityRef: parent.incoming_no,
+  });
+  return inserted[0].id;
+}
+
 async function writeOff(req, res, next) {
   try {
     const parentSrc = req.body?.parent_src;
@@ -1583,41 +1652,11 @@ async function writeOff(req, res, next) {
       });
     }
 
-    const originReceiptId = parentSrc === 'receipt' ? parent.id : parent.origin_receipt_id;
-
     const tx = await db.transaction('write');
     try {
-      const { rows: inserted } = await tx.execute({
-        // Stage is the parent's: the material never moved. party_name likewise --
-        // the column is NOT NULL, and where it was when it was lost is the truest
-        // thing there is to record.
-        sql: `INSERT INTO stitching_entries
-                (stage, origin_receipt_id, parent_receipt_id, parent_entry_id, party_name,
-                 sent_qty, received_qty, sent_dozens, received_dozens, write_off_reason,
-                 created_by, updated_by)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-        args: [
-          parent.stage, originReceiptId,
-          parentSrc === 'receipt' ? parent.id : null,
-          parentSrc === 'entry' ? parent.id : null,
-          parent.party_name,
-          parentDozen ? null : qty, parentDozen ? null : 0,
-          parentDozen ? qty : null, parentDozen ? 0 : null,
-          reason,
-          req.user.id, req.user.id,
-        ],
-      });
-      await logAction({
-        client: tx,
-        userId: req.user.id,
-        actionType: 'STITCHING_WRITE_OFF',
-        description: `Wrote off ${qty}${unit} at ${stageLabel(parent.stage, parent.warehouse_name)} for ${describeLot(parent)} — ${reason}`,
-        entityType: 'stitching_entry',
-        entityId: inserted[0].id,
-        entityRef: parent.incoming_no,
-      });
+      const id = await insertWriteOff(tx, { parentSrc, parent, qty, reason, userId: req.user.id });
       await tx.commit();
-      res.status(201).json({ id: inserted[0].id, written_off: qty });
+      res.status(201).json({ id, written_off: qty });
     } catch (e) { await tx.rollback(); throw e; }
   } catch (err) { next(err); }
 }
@@ -2147,7 +2186,7 @@ async function journey(req, res, next) {
                    e.sent_dozens, e.received_dozens, e.challan_no, e.challan_line_no, e.challan_type,
                    e.fresh_dozens, e.second_dozens, e.third_dozens,
                    e.deleted_at,
-                   e.revert_reason, e.write_off_reason, e.created_at,
+                   e.revert_reason, e.write_off_reason, e.rollover_reason, e.created_at,
                    e.parent_receipt_id, e.parent_entry_id, du.name AS deleted_by_name,
                    w.name AS warehouse_name
             FROM stitching_entries e
@@ -2194,6 +2233,7 @@ async function journey(req, res, next) {
         // so the timeline can name it for what it was.
         write_off_reason: r.write_off_reason,
         is_write_off: r.write_off_reason != null,
+        rollover_reason: r.rollover_reason,
       })),
     ];
 

@@ -14,6 +14,7 @@ import {
   destinationsFor, nextStage, EXIT_STAGE, STOCK_STAGE, DESTINATION_HINTS,
   countsDozens, metresPerDozen, stageRateLabel, isGradedStage, GRADE_COLUMNS, stageRateUnit,
   destinationOptions, warehouseTabKey, warehouseIncLabel, isCheckerStage,
+  offeredChallanDiff, challanDiffError, WRITE_OFF_REASON_MAX,
 } from '../../utils/stitching';
 import { sortByText } from '../../utils/sort';
 
@@ -46,6 +47,77 @@ const EMPTY_GRADES = { Fresh: '0', Second: '0', Third: '0' };
 
 const unitText = (dozen) => (dozen ? ' dozen' : 'm');
 const sum = (xs) => Math.round(xs.reduce((s, x) => s + (Number(x) || 0), 0) * 100) / 100;
+
+/**
+ * What this challan sends against what is left on the lot, and what is being
+ * done about the difference (migration 113) -- the PO receipt's Qty difference,
+ * measured against the lot. Exactly one box is ever offered: Write off when
+ * the challan leaves some behind that is never going anywhere, Rollover when it
+ * sends more than the lot held. Ticking one asks why. New challans only -- it is
+ * decided once, as on a receipt.
+ */
+function ChallanDifference({ diff, available, unit, action, setAction, reason, setReason }) {
+  const offered = offeredChallanDiff(diff);
+  return (
+    <div className="rounded-lg border border-gray-200 px-4 py-3">
+      <div className="flex items-baseline justify-between gap-3 flex-wrap">
+        <span className={labelCls}>Qty difference</span>
+        <span className={`text-sm font-semibold ${
+          diff == null || Math.abs(diff) <= EPSILON ? 'text-gray-400'
+            : diff < 0 ? 'text-amber-700' : 'text-[#003049]'
+        }`}
+        >
+          {diff == null ? '—' : `${diff > 0 ? '+' : ''}${fmtNum(diff)}${unit}`}
+        </span>
+      </div>
+      <p className="mt-0.5 text-[11px] text-gray-400">
+        Against {fmtNum(available)}{unit} left on this lot. Sending less leaves the rest on it, unless it is written off.
+      </p>
+
+      <div className="mt-3 flex flex-wrap gap-4">
+        {[
+          ['write_off', 'Write off', 'The rest is never going anywhere — writes it off this lot'],
+          ['rollover', 'Rollover', 'Accept the excess — more than the lot held'],
+        ].map(([key, label, hint]) => (
+          <label
+            key={key}
+            className={`flex items-start gap-2 text-sm ${
+              offered === key ? 'text-[#003049]' : 'text-gray-300 cursor-not-allowed'
+            }`}
+          >
+            <input
+              type="checkbox"
+              disabled={offered !== key}
+              checked={action === key}
+              onChange={() => setAction(action === key ? '' : key)}
+              className="mt-0.5 accent-[#c1121f]"
+            />
+            <span>
+              {label}
+              {offered === key && <span className="block text-[11px] text-gray-400">{hint}</span>}
+            </span>
+          </label>
+        ))}
+      </div>
+
+      {action && (
+        <div className="mt-3">
+          <label className={labelCls}>
+            Reason<span className="text-red-500"> *</span>
+          </label>
+          <textarea
+            rows={2}
+            value={reason}
+            onChange={e => setReason(e.target.value)}
+            className={inputCls}
+            maxLength={WRITE_OFF_REASON_MAX}
+            placeholder={action === 'write_off' ? 'e.g. shortage after packing' : 'e.g. stitcher made extra pieces from offcuts'}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
 
 function Field({ label, required, children, hint }) {
   return (
@@ -133,6 +205,9 @@ export default function ChallanModal({ lot, challan = null, onClose, onSaved }) 
   // between a Stitching challan (lines) and a graded one (the grid).
   const [grades, setGrades] = useState(EMPTY_GRADES);
   const [gradedSentQty, setGradedSentQty] = useState('');
+  // Write off / Rollover on a new challan (113), and why.
+  const [diffTick, setDiffTick] = useState('');
+  const [diffReason, setDiffReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [parties, setParties] = useState([]);
   const [partiesLoaded, setPartiesLoaded] = useState(false);
@@ -183,6 +258,11 @@ export default function ChallanModal({ lot, challan = null, onClose, onSaved }) 
     ? (parentDozen ? gradeTotal : sum([gradedSentQty]))
     : sum(lines.map(sentOf));
   const totalDozens = graded ? gradeTotal : sum(lines.map(dozensOf));
+  // What this challan sends against what is left (113): negative leaves some
+  // behind, positive is more than the lot held. Nothing typed yet, nothing to
+  // say. A tick that no longer fits the figure is dropped, not sent.
+  const diff = !isEdit && totalSent > EPSILON ? Math.round((totalSent - available) * 100) / 100 : null;
+  const diffAction = diffTick && offeredChallanDiff(diff) === diffTick ? diffTick : '';
   const totalPerDozen = parentDozen ? null : metresPerDozen(totalSent || '', totalDozens || '');
 
   // The sender is whoever holds the goods at the stage they LEAVE, so the list
@@ -352,8 +432,14 @@ export default function ChallanModal({ lot, challan = null, onClose, onSaved }) 
     if (isStock && !String(form.warehouse_incoming_no || '').trim()) {
       return `${warehouseIncLabel(targetWarehouse)} is required when sending to ${targetWarehouse?.name || 'a warehouse'}`;
     }
-    if (totalSent - available > EPSILON) {
+    // More than the lot holds is refused unless the excess is rolled over --
+    // then the box and its reason are judged, as the server does (113).
+    if (totalSent - available > EPSILON && diffAction !== 'rollover') {
       return `Cannot send ${totalSent}${unit} — only ${available}${unit} is left on this lot`;
+    }
+    if (!isEdit) {
+      const diffErr = challanDiffError(diffAction || null, diff, diffReason);
+      if (diffErr) return diffErr;
     }
     return null;
   };
@@ -400,11 +486,13 @@ export default function ChallanModal({ lot, challan = null, onClose, onSaved }) 
           // Into the Warehouse stage, which warehouse.
           ...(isStock ? { warehouse_id: targetWarehouse.id } : {}),
           ...header, ...(graded ? gradePayload() : { lines: sendLines.map(linePayload) }),
+          ...(diffAction ? { qty_diff_action: diffAction, qty_diff_reason: diffReason.trim() } : {}),
         });
         const what = `${totalSent}${unit}${!graded && sendLines.length > 1 ? ` in ${sendLines.length} grades` : ''}`;
+        const writtenOff = diffAction === 'write_off' ? ` — ${fmtNum(-diff)}${unit} written off` : '';
         // The party is the sender now, so a sale does not name the buyer here --
         // that is the Third Party lot's own Stage Party, set on its tab.
-        toast.success(isExit ? `Sold ${what}` : `Sent ${what} to ${targetWarehouse?.name || target}`);
+        toast.success((isExit ? `Sold ${what}` : `Sent ${what} to ${targetWarehouse?.name || target}`) + writtenOff);
       }
       onSaved();
     } catch (err2) {
@@ -679,6 +767,26 @@ export default function ChallanModal({ lot, challan = null, onClose, onSaved }) 
               : 'Each grade filled in becomes its own lot at Stitching; leave a grade empty if none was sent. Metre per Dozen is the metres sent divided by the dozens that came back.'}
           </p>
         </div>
+        )}
+
+        {/* What is left on the lot after this challan, and what to do about a
+            difference (113) -- decided once, on the challan that raises it. */}
+        {!isEdit && choice && (
+          <ChallanDifference
+            diff={diff}
+            available={available}
+            unit={unit}
+            action={diffAction}
+            setAction={setDiffTick}
+            reason={diffReason}
+            setReason={setDiffReason}
+          />
+        )}
+        {isEdit && challan?.rollover_reason && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-4 py-3 text-sm">
+            <span className="font-medium text-amber-800">Rolled over</span>
+            <span className="text-gray-600"> when this challan was entered — {challan.rollover_reason}</span>
+          </div>
         )}
 
         {/* The rest of the header, set off by a light rule: what the stage

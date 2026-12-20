@@ -9,6 +9,7 @@ import {
   writeOffReasonError, WRITE_OFF_REASON_MAX, STATUSES, OPEN_STATUSES, statusesFor,
   GRADED_STAGES, isGradedStage, GRADE_COLUMNS, gradesOf, RATE_STAGES, isRateStage,
   umKind, countsInDozens, derivedDozens, convertQty, receiptHasMetres, receiptStageBlockReason,
+  CHALLAN_DIFF_ACTIONS, offeredChallanDiff, challanDiffError, rolloverReasonError, ROLLOVER_REASON_MAX,
   DOZEN_UMS, METRE_UMS, PIECE_UMS, CHECKER_STAGES, isCheckerStage,
 } from '../stitching';
 
@@ -358,6 +359,25 @@ describe('what a UM means', () => {
 
   // Migration 112: a receipt counted in the unit the goods arrive in, restated
   // in the line's. The backend's stitching.test.js asserts the same values.
+  // Migration 113: Write off / Rollover on a challan. The backend's
+  // stitching.test.js asserts the same values against its twins.
+  test('what a challan does about what it leaves behind or sends over', () => {
+    expect(CHALLAN_DIFF_ACTIONS).toEqual(['write_off', 'rollover']);
+    expect(ROLLOVER_REASON_MAX).toBe(300);
+    expect(offeredChallanDiff(-2)).toBe('write_off');
+    expect(offeredChallanDiff(2)).toBe('rollover');
+    expect(offeredChallanDiff(0.004)).toBeNull();
+    expect(offeredChallanDiff(null)).toBeNull();
+    expect(challanDiffError(null, -2, '')).toBeNull();
+    expect(challanDiffError('write_off', 0, 'x')).toBe('Nothing to write off — this challan sends all that is left on the lot');
+    expect(challanDiffError('rollover', -2, 'x')).toBe('Nothing to roll over — this challan does not send more than is left');
+    expect(challanDiffError('write_off', -2, ' ')).toBe('A reason is required to write material off');
+    expect(challanDiffError('rollover', 2, '')).toBe('A reason is required to roll over the excess');
+    expect(challanDiffError('rollover', 2, 'x'.repeat(301))).toBe('Reason can be at most 300 characters');
+    expect(challanDiffError('rollover', 2, 'extra pieces')).toBeNull();
+    expect(rolloverReasonError('fine')).toBeNull();
+  });
+
   test('what one unit is in another', () => {
     expect(convertQty(3600, 'pcs', 'doz')).toBe(300);
     expect(convertQty(3605, 'pcs', 'doz')).toBe(300.42);
