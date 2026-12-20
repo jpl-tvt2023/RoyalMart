@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
-import { ChevronDown, ChevronRight, Download } from 'lucide-react';
+import { ChevronDown, Download } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import { getStockSummary, listStockStickers } from '../../api/stock.api';
 import { formatDate } from '../../utils/formatters';
@@ -26,7 +26,7 @@ import { articleText, fmt, toastMessage } from './stockHelpers';
 // them, one row per sticker WITH its key (/api/stock/keys, Admin-only --
 // staff never see keys).
 
-const COLS = 5;
+const COLS = 4;
 
 // Local multi-sheet variant of the house XLSX helper (frontend/CLAUDE.md: the
 // helper is duplicated per page by design). Each sheet is { name, columns,
@@ -200,7 +200,6 @@ export default function CurrentStockTab({ isAdmin }) {
                 <th className="px-4 py-3 text-right">In stock (packs)</th>
                 <th className="px-4 py-3 text-right">In stock (qty)</th>
                 <th className="px-4 py-3 text-right">Out on last count</th>
-                <th className="px-2 py-3 w-8" />
               </tr>
             </thead>
             <tbody>
@@ -215,20 +214,32 @@ export default function CurrentStockTab({ isAdmin }) {
                 return (
                   <Fragment key={a.article_id}>
                     <tr
-                      className="border-b border-gray-100 hover:bg-gray-50 cursor-pointer"
+                      className="group border-b border-gray-100 hover:bg-gray-50 cursor-pointer"
                       onClick={() => toggle(a.article_id)}
                       title={open ? 'Hide floors' : 'Show floors'}
                     >
                       <td className="px-4 py-3">
-                        <span className="block text-[#003049] font-medium">{articleText(a)}</span>
-                        <span className="block text-xs text-gray-400">
-                          {stocked ? `On ${stocked} floor${stocked !== 1 ? 's' : ''}` : 'None in stock'}
-                        </span>
+                        <div className="flex items-start gap-2">
+                          {/* The row does the toggling -- this button only lets the keyboard reach it. */}
+                          <button
+                            type="button"
+                            aria-expanded={open}
+                            aria-label={`${open ? 'Hide' : 'Show'} floors of ${articleText(a)}`}
+                            className="mt-0.5 shrink-0 rounded text-gray-400 group-hover:text-[#003049] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c1121f]/30"
+                          >
+                            <ChevronDown size={16} className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+                          </button>
+                          <div>
+                            <span className="block text-[#003049] font-medium">{articleText(a)}</span>
+                            <span className="block text-xs text-gray-400">
+                              {stocked ? `On ${stocked} floor${stocked !== 1 ? 's' : ''}` : 'None in stock'}
+                            </span>
+                          </div>
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums font-semibold">{fmt(a.in_stock_packs)}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{withUnit(a.in_stock_pcs, a.unit_metric)}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{outText(a.out_last_packs, a.out_last_pcs, a.unit_metric)}</td>
-                      <td className="px-2 py-3 text-gray-400">{open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</td>
                     </tr>
                     {open && (
                       <tr className="border-b border-gray-100 bg-gray-50/60">
