@@ -8,7 +8,7 @@
 import {
   moneyError, qtyError, STAGES, EPSILON, countsDozens, metresPerDozen,
   isGradedStage, CHALLAN_TYPES, GRADE_COLUMNS, EXIT_STAGE, STOCK_STAGE, isCheckerStage,
-  umKind, countsInDozens, derivedDozens, receiptHasMetres, receiptStageBlockReason,
+  umKind, countsInDozens, derivedDozens, convertQty, receiptHasMetres, receiptStageBlockReason,
   warehouseTabKey, warehouseIdOfTab,
 } from '../../utils/stitching';
 
@@ -38,7 +38,7 @@ const tooManyRateDecimals = (n) =>
 // warehouse: at the Warehouse stage on a stitching line (migration 096), and on
 // every receipt of goods that never reach the Stitching page (107).
 export const EMPTY_RECEIPT = {
-  received_qty: '', unit_metric: '', received_rate: '', bill_no: '', incoming_no: '',
+  received_qty: '', unit_metric: '', line_qty: '', received_rate: '', bill_no: '', incoming_no: '',
   process_rate: '', incoming_stage: '', warehouse_id: '',
   qty_in_metres: '', received_dozens: '', qty_diff_action: '', qty_diff_reason: '',
   fresh_dozens: '0', second_dozens: '0', third_dozens: '0', note: '',
@@ -59,6 +59,52 @@ export const isStitchingLine = (line) => Number(line?.goes_to_stitching) === 1;
 // What a receipt's unit metric means -- dozen, metre, piece or nothing in
 // particular (umKind) -- read off the receipt's own UM, else the line's.
 export const receiptUmKind = (v, line) => umKind(String(v?.unit_metric ?? '').trim() || line?.unit_metric);
+
+// Units compare case-insensitively, as eqMetric does on the server.
+const eqUnit = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+
+// The units a receipt on this line may be counted in (migration 112). Twin of
+// receiptUnitsFor on the server, in the same order: the article's ARRIVAL unit
+// (the Outbound Product List's "Receive in", riding down on the line as
+// receive_unit_metric) first, then the unit the line was ordered in, then on
+// an edit the unit the receipt already has -- so a receipt stays saveable in
+// the unit it was taken in after the master changes.
+export function receiptUnitOptions(line, storedUnit = null) {
+  const out = [];
+  for (const u of [line?.receive_unit_metric, line?.unit_metric, storedUnit]) {
+    if (u && !out.some(m => eqUnit(m, u))) out.push(u);
+  }
+  return out;
+}
+
+// The unit a new receipt starts in: the arrival unit when the article has one
+// (Socks in pcs, fabric in mtr), else the line's.
+export const defaultReceiptUnit = (line) => line?.receive_unit_metric || line?.unit_metric || '';
+
+// Whether the receipt is counted in a unit other than the line's.
+const receiptUnit = (v, line) => String(v?.unit_metric ?? '').trim() || line?.unit_metric || '';
+const inOtherUnit = (v, line) => {
+  const unit = receiptUnit(v, line);
+  return !!unit && !!line?.unit_metric && !eqUnit(unit, line.unit_metric);
+};
+
+// Whether the order's share of the delivery has to be TYPED: counted in
+// another unit that nothing converts (mtr against Taga). Pieces against dozens
+// are worked out. Twin of lineQtyFor's `typed` on the server.
+export const receiptTypesLineQty = (v, line) =>
+  inOtherUnit(v, line) && convertQty(1, receiptUnit(v, line), line.unit_metric) == null;
+
+// What the delivery counts against the line, in the LINE's unit -- the figure
+// the Qty difference measures and the line's Received adds up. The quantity
+// itself when counted in the line's unit, converted when the units convert
+// (3600 pcs is 300 doz), else the typed figure. Null while nothing is typed.
+// Twin of the server's line_qty ?? received_qty.
+export function lineQtyOf(v, line) {
+  const pick = (x) => (x === '' || x == null || !Number.isFinite(Number(x)) ? null : Number(x));
+  if (!inOtherUnit(v, line)) return pick(v?.received_qty);
+  if (receiptTypesLineQty(v, line)) return pick(v?.line_qty);
+  return convertQty(v?.received_qty, receiptUnit(v, line), line.unit_metric);
+}
 
 // Twin of receiptHasMetres on the server, for a line: metres only on a
 // stitching line, and not when it was bought in dozens or pieces.
@@ -88,7 +134,7 @@ export const emptyLine = () => ({
   _key: `new-${Math.random().toString(36).slice(2)}`,
   id: null, mapping: '', category: '', item_name: '', variant: '',
   qty: 1, rate: 0, short: 0, received: 0, receipts: [], unit_metric: '', flags: [],
-  goes_to_stitching: 0,
+  goes_to_stitching: 0, receive_unit_metric: null,
   updated_by_name: '', updated_at: null, deleted_at: null, deleted_by: null,
 });
 
@@ -114,6 +160,9 @@ export function toLineState(l) {
     // stitching stages. Defaulted rather than passed through so a row that
     // predates the flag reads as non-stitching instead of NaN.
     goes_to_stitching: l.goes_to_stitching ?? 0,
+    // The arrival unit a receipt may also be counted in (migration 112). Lost
+    // here, the receipt form would silently offer only the ordered unit.
+    receive_unit_metric: l.receive_unit_metric ?? null,
     updated_by_name: l.updated_by_name, updated_at: l.updated_at,
     deleted_at: l.deleted_at, deleted_by: l.deleted_by,
     receipts: l.receipts || [],
@@ -173,7 +222,8 @@ export const outstandingOf = (line) =>
   Math.max(0, Number(line?.qty || 0) - Number(line?.received || 0) - Number(line?.short || 0));
 
 // What this delivery is over or under by. Negative is short, positive is over,
-// and null while the user has typed nothing.
+// and null while the user has typed nothing. Pass the LINE-unit figure
+// (lineQtyOf), not a quantity counted in another unit.
 export function qtyDifference(receivedQty, line) {
   if (receivedQty === '' || receivedQty == null) return null;
   const n = Number(receivedQty);
@@ -224,6 +274,12 @@ export function receiptFieldError(v, { requireBillNo = true, requireChecker = tr
   }
 
   if (!v.received_qty || Number(v.received_qty) <= 0) return 'Received Qty is required';
+  // The order's share of a delivery counted in a unit nothing converts (112),
+  // in the slot the server checks it: straight after Received Qty.
+  if (receiptTypesLineQty(v, line)) {
+    const lineQtyErr = qtyError(v.line_qty, `Qty in ${line.unit_metric}`);
+    if (lineQtyErr) return lineQtyErr;
+  }
   if (v.received_rate === '' || v.received_rate == null) return 'Billed Rate is required';
   if (!Number.isFinite(Number(v.received_rate)) || Number(v.received_rate) < 0) return 'Billed Rate must be a number >= 0';
   if (tooManyRateDecimals(Number(v.received_rate))) return `Billed Rate can have at most ${RATE_DECIMALS} decimal places`;

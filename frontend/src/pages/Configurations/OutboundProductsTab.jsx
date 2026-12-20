@@ -18,14 +18,14 @@ import {
 // here -- it is built around a
 // single `name` field -- so this mirrors its layout and behaviour instead.
 
-const EMPTY = { category: '', item_name: '', unit_metric: '', is_active: true, goes_to_stitching: false };
+const EMPTY = { category: '', item_name: '', unit_metric: '', receive_unit_metric: '', is_active: true, goes_to_stitching: false };
 
 const inputCls = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30 focus:border-[#c1121f] disabled:bg-gray-50 disabled:text-gray-500';
 
 export default function OutboundProductsTab() {
   const canAdmin = useRBAC().canEditPage(PAGE.PURCHASE_CONFIG);
-  // # + Category + Item Name + Unit Metric + Products Using + Last Updated + Status
-  const colCount = 8 + (canAdmin ? 1 : 0);
+  // # + Category + Item Name + Unit Metric + Receive in + Stitching + Products Using + Last Updated + Status
+  const colCount = 9 + (canAdmin ? 1 : 0);
 
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -61,6 +61,7 @@ export default function OutboundProductsTab() {
       category: r.category,
       item_name: r.item_name,
       unit_metric: r.unit_metric,
+      receive_unit_metric: r.receive_unit_metric || '',
       is_active: !!r.is_active,
       goes_to_stitching: !!r.goes_to_stitching,
       products_using: r.products_using || 0,
@@ -79,11 +80,19 @@ export default function OutboundProductsTab() {
       category: form.category.trim(),
       item_name: form.item_name.trim(),
       unit_metric: form.unit_metric.trim(),
+      // Blank clears it: receipts go back to the ordered unit only.
+      receive_unit_metric: form.receive_unit_metric.trim(),
       goes_to_stitching: form.goes_to_stitching,
     };
     if (!payload.category) { setFormError('Category is required'); return; }
     if (!payload.item_name) { setFormError('Item name is required'); return; }
     if (!payload.unit_metric) { setFormError('Unit metric is required'); return; }
+    // The server's rule, same words: one unit offered twice is no choice.
+    if (payload.receive_unit_metric
+        && payload.receive_unit_metric.toLowerCase() === payload.unit_metric.toLowerCase()) {
+      setFormError('Receive in must be a different unit from the Unit Metric');
+      return;
+    }
     setSaving(true);
     setFormError('');
     try {
@@ -98,7 +107,7 @@ export default function OutboundProductsTab() {
       load();
     } catch (err) {
       const msg = err.response?.data?.message || 'Save failed';
-      if (err.response?.status === 409) setFormError(msg);
+      if (err.response?.status === 409 || err.response?.status === 400) setFormError(msg);
       else toast.error(msg);
     } finally { setSaving(false); }
   };
@@ -134,6 +143,7 @@ export default function OutboundProductsTab() {
                 <th className="px-4 py-3 text-left font-semibold text-gray-600 whitespace-nowrap">Category</th>
                 <th className="px-4 py-3 text-left font-semibold text-gray-600 whitespace-nowrap">Item Name</th>
                 <th className="px-4 py-3 text-left font-semibold text-gray-600 whitespace-nowrap">Unit Metric</th>
+                <th className="px-4 py-3 text-left font-semibold text-gray-600 whitespace-nowrap">Receive in</th>
                 <th className="px-4 py-3 text-left font-semibold text-gray-600 whitespace-nowrap">Stitching</th>
                 <th className="px-4 py-3 text-left font-semibold text-gray-600 whitespace-nowrap">Products Using</th>
                 <th className="px-4 py-3 text-left font-semibold text-gray-600 whitespace-nowrap">Last Updated</th>
@@ -152,6 +162,11 @@ export default function OutboundProductsTab() {
                   <td className="px-4 py-3 text-gray-700">{r.category}</td>
                   <td className="px-4 py-3 text-gray-900 font-medium">{r.item_name}</td>
                   <td className="px-4 py-3 text-gray-700">{r.unit_metric}</td>
+                  {/* The unit its receipts default to when it is not the one
+                      ordered in (migration 112) -- Socks in pcs, fabric in mtr. */}
+                  <td className="px-4 py-3 text-gray-700">
+                    {r.receive_unit_metric || <span className="text-gray-300">—</span>}
+                  </td>
                   {/* Only these articles travel the Stitching stages, and only
                       their receipts demand a stage. */}
                   <td className="px-4 py-3 text-gray-700">
@@ -277,6 +292,28 @@ export default function OutboundProductsTab() {
                 Changing this also updates the {form.products_using} packaging product{form.products_using !== 1 ? 's' : ''} using it. Existing PO lines keep the metric they were raised with.
               </p>
             )}
+          </div>
+
+          {/* The unit the vendor delivers and bills in, when it is not the
+              one ordered in (migration 112). A receipt offers it first and
+              the ordered unit stays selectable; the line keeps counting in
+              its own unit. Rates are never converted, so it belongs only where
+              the rate is quoted per this unit. */}
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Receive in</label>
+            <input
+              list="outbound-product-metric-options"
+              value={form.receive_unit_metric}
+              onChange={e => { setForm(f => ({ ...f, receive_unit_metric: e.target.value })); if (formError) setFormError(''); }}
+              placeholder="e.g. pcs, mtr — blank if received as ordered"
+              maxLength={50}
+              className={inputCls}
+            />
+            <p className="mt-1 text-[11px] text-gray-400">
+              The unit this article arrives and is billed in. Receipts default to it and can still
+              pick the ordered unit. Set it only where the rate is quoted per this unit. Blank means
+              receipts use the ordered unit.
+            </p>
           </div>
 
           {formError && <p className="text-xs text-red-600">{formError}</p>}

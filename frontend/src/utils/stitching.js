@@ -95,6 +95,28 @@ export const derivedDozens = (receivedQty, kind) => {
   return null;
 };
 
+// Twin of convertQty on the server (migration 112): a quantity counted in one
+// unit, restated in another, or null when nothing converts the two and it has to
+// be typed. Same name or same kind is the same quantity; pieces and dozens are
+// twelve to the dozen (2dp); metres against Taga never converts.
+const umKey = (um) => String(um ?? '').toLowerCase().replace(/[\s.]/g, '');
+
+export const convertQty = (qty, fromUm, toUm) => {
+  if (qty == null || qty === '') return null;
+  const n = Number(qty);
+  if (!Number.isFinite(n)) return null;
+  const from = umKey(fromUm);
+  const to = umKey(toUm);
+  if (!from || !to) return null;
+  if (from === to) return n;
+  const fromKind = umKind(fromUm);
+  const toKind = umKind(toUm);
+  if (fromKind && fromKind === toKind) return n;
+  if (fromKind === 'piece' && toKind === 'dozen') return Math.round((n / PIECES_PER_DOZEN) * 100) / 100;
+  if (fromKind === 'dozen' && toKind === 'piece') return Math.round(n * PIECES_PER_DOZEN * 100) / 100;
+  return null;
+};
+
 // Twin of receiptHasMetres on the server.
 export const receiptHasMetres = (kind) => !countsInDozens(kind);
 

@@ -2816,6 +2816,16 @@ describe('Goods bought in dozens or pieces, and Third Party receipts', () => {
     expect(svc.receiptStageBlockReason('Processing', svc.umKind('pcs')))
       .toBe('Processing counts metres — goods bought in dozens or pieces cannot be received there');
     expect(svc.receiptStageBlockReason('Processing', svc.umKind('mtr'))).toBeNull();
+    // Migration 112: a receipt in the unit the goods arrive in, restated in the line's.
+    expect(svc.convertQty(3600, 'pcs', 'doz')).toBe(300);
+    expect(svc.convertQty(3605, 'pcs', 'doz')).toBe(300.42);
+    expect(svc.convertQty(25, 'Dzn', 'pcs')).toBe(300);
+    expect(svc.convertQty(40, 'doz', 'dozen')).toBe(40);
+    expect(svc.convertQty(36, 'Taga', 'taga')).toBe(36);
+    expect(svc.convertQty(3075, 'mtr', 'Taga')).toBeNull();
+    expect(svc.convertQty(3075, 'mtr', 'meters')).toBe(3075);
+    expect(svc.convertQty('', 'pcs', 'doz')).toBeNull();
+    expect(svc.convertQty(10, '', 'doz')).toBeNull();
     // The two stages a challan or a PO receipt into asks Checked By.
     expect(svc.CHECKER_STAGES).toEqual(['Warehouse', 'Third Party']);
     expect(svc.isCheckerStage('Warehouse')).toBe(true);

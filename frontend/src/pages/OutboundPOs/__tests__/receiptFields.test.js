@@ -5,6 +5,7 @@ import {
   emptyLine, toLineState, EMPTY_RECEIPT, NOTE_MAX, receiptIsGraded, receiptGradeTotal,
   receiptSettledDozens, receiptTakesMetres, receiptChoiceKey, fromReceiptChoiceKey,
   receiptTakesChecker,
+  receiptUnitOptions, defaultReceiptUnit, receiptTypesLineQty, lineQtyOf,
 } from '../receiptFields';
 import { STAGES, umKind } from '../../../utils/stitching';
 
@@ -192,8 +193,8 @@ describe('receiptFieldError', () => {
   });
 
   // Every receipt carries the unit it was counted in, fabric or not. The form
-  // fills it from the line and offers no way to change it, so a blank one means
-  // a line that has no unit of its own.
+  // fills it -- the article's arrival unit, else the line's (112) -- and offers
+  // only those, so a blank one means a line that has no unit of its own.
   //
   // LAST of the rules, matching where the server puts it: a body missing both
   // this and something earlier must report the earlier one, because the first
@@ -280,7 +281,15 @@ describe('receiptFieldError', () => {
   });
 
   test('a UM in metres needs no metres typed', () => {
-    expect(receiptFieldError({ ...valid, unit_metric: 'mtr', qty_in_metres: '' }, { line: fabric })).toBeNull();
+    const inMetres = { ...fabric, unit_metric: 'mtr' };
+    expect(receiptFieldError({ ...valid, unit_metric: 'mtr', qty_in_metres: '' }, { line: inMetres })).toBeNull();
+    // Received in mtr against a line ordered in taga (112): still no metres
+    // typed -- Received Qty is the metres -- but the taga it counts is.
+    const taga = { ...fabric, receive_unit_metric: 'mtr' };
+    expect(receiptFieldError({ ...valid, unit_metric: 'mtr', qty_in_metres: '' }, { line: taga }))
+      .toBe('Qty in taga is required');
+    expect(receiptFieldError({ ...valid, unit_metric: 'mtr', qty_in_metres: '', line_qty: '36' }, { line: taga }))
+      .toBeNull();
   });
 
   // The gate register's number, digits only (2026-12-19): the stage code before
@@ -397,5 +406,61 @@ describe('toLineState — the page/modal line contract', () => {
   test('emptyLine and toLineState agree on their fields', () => {
     expect(Object.keys(toLineState(serverRow)).sort())
       .toEqual(Object.keys(emptyLine()).sort());
+  });
+});
+
+// Migration 112: a receipt may be counted in the unit the goods ARRIVE in --
+// Socks in pcs against a line ordered in doz, fabric in mtr against Taga -- and
+// the line goes on counting in its own unit. Twins of receiptUnitsFor and
+// lineQtyFor on the server.
+describe('receipts in the unit the goods arrive in', () => {
+  const socks = { qty: 300, received: 0, short: 0, unit_metric: 'doz', receive_unit_metric: 'pcs' };
+  const bundle = { ...fabric, qty: 348, receive_unit_metric: 'mtr' };
+
+  test('the arrival unit is offered first, and is where a new receipt starts', () => {
+    expect(receiptUnitOptions(socks)).toEqual(['pcs', 'doz']);
+    expect(defaultReceiptUnit(socks)).toBe('pcs');
+    // No arrival unit: the line's alone, as before.
+    expect(receiptUnitOptions(fabric)).toEqual(['taga']);
+    expect(defaultReceiptUnit(fabric)).toBe('taga');
+    // An edited receipt keeps its own unit on offer, once.
+    expect(receiptUnitOptions(fabric, 'mtr')).toEqual(['taga', 'mtr']);
+    expect(receiptUnitOptions(socks, 'PCS')).toEqual(['pcs', 'doz']);
+  });
+
+  test('pieces against dozens are worked out; metres against taga are typed', () => {
+    expect(receiptTypesLineQty({ unit_metric: 'pcs' }, socks)).toBe(false);
+    expect(lineQtyOf({ unit_metric: 'pcs', received_qty: '3600' }, socks)).toBe(300);
+    expect(lineQtyOf({ unit_metric: 'pcs', received_qty: '3605' }, socks)).toBe(300.42);
+    expect(receiptTypesLineQty({ unit_metric: 'mtr' }, bundle)).toBe(true);
+    expect(lineQtyOf({ unit_metric: 'mtr', received_qty: '3075', line_qty: '36' }, bundle)).toBe(36);
+    expect(lineQtyOf({ unit_metric: 'mtr', received_qty: '3075', line_qty: '' }, bundle)).toBeNull();
+    // In the line's own unit, in any casing, the quantity is the figure.
+    expect(receiptTypesLineQty({ unit_metric: 'DOZ' }, socks)).toBe(false);
+    expect(lineQtyOf({ unit_metric: 'DOZ', received_qty: '250' }, socks)).toBe(250);
+  });
+
+  test("the Qty difference is measured in the line's unit", () => {
+    expect(qtyDifference(lineQtyOf({ unit_metric: 'pcs', received_qty: '3600' }, socks), socks)).toBe(0);
+    expect(qtyDifference(lineQtyOf({ unit_metric: 'pcs', received_qty: '3000' }, socks), socks)).toBe(-50);
+  });
+
+  // Straight after Received Qty, the server's slot: a body missing the Taga and
+  // the Bill No reports the Taga; one missing the quantity reports that first.
+  test('Qty in <line unit> is asked straight after Received Qty', () => {
+    const body = { ...valid, unit_metric: 'mtr', qty_in_metres: '', line_qty: '' };
+    expect(receiptFieldError({ ...body, bill_no: '' }, { line: bundle })).toBe('Qty in taga is required');
+    expect(receiptFieldError({ ...body, received_qty: '' }, { line: bundle })).toBe('Received Qty is required');
+    expect(receiptFieldError({ ...body, line_qty: '0' }, { line: bundle })).toBe('Qty in taga must be a number > 0');
+    // Socks in pcs: nothing extra to type.
+    const pcs = { received_qty: 3600, unit_metric: 'pcs', received_rate: 30.75, bill_no: 'B-1', checked_by: '3', warehouse_id: '1' };
+    expect(receiptFieldError(pcs, { line: socks })).toBeNull();
+  });
+
+  test('the line carries its arrival unit to the modal', () => {
+    expect(toLineState({ id: 1, category: 'Raw Material', item_name: 'Socks', unit_metric: 'doz', receive_unit_metric: 'pcs' })
+      .receive_unit_metric).toBe('pcs');
+    expect(toLineState({ id: 1, category: 'Raw Material', item_name: 'Socks', unit_metric: 'doz' })
+      .receive_unit_metric).toBeNull();
   });
 });

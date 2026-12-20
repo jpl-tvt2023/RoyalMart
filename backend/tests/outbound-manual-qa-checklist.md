@@ -326,6 +326,40 @@ still say "Panchal" — it is now the warehouse's name, not the stage's.
 - [ ] Stitching Prefixes: changing the warehouse of a prefix that has lots is
       refused; a Warehouse prefix cannot be saved without a warehouse.
 
+## Receipts in the unit the goods arrive in (migration 112)
+
+Socks are ordered in doz but delivered and billed in pcs. Fabric is ordered in
+Taga but billed in mtr. An article's **Receive in** unit (Outbound Product List)
+is offered on the receipt, and the line keeps counting in its own unit.
+
+**Purchase Config → Outbound Product List**
+- [ ] A **Receive in** column shows **pcs** on Raw Material / Socks (doz) and
+      **mtr** on Handkerchief - Bundle Fabric (Taga). The rest are "—".
+- [ ] Edit a row: setting Receive in to its own Unit Metric (any casing) is
+      refused inline. Clearing it saves, and the History drawer shows the change.
+
+**Socks (doz line, e.g. PO 189 line 1, 300 doz)**
+- [ ] Add Receipt: UM is a dropdown, **pcs** pre-selected, `doz (as ordered)` the
+      other option. The Received Qty hint reads "In pcs".
+- [ ] Type 3600: **Counts against the order** reads **300 doz**, and Qty
+      difference is 0. Save, and the receipts table shows 3,600 with
+      "= 300 doz" under it, UM pcs. The line's Received is 300 and it closes.
+- [ ] 3000 pcs reads −50 doz, offers Write off, and writing it off adds 50 to
+      the line's Short.
+- [ ] Switch UM to doz: the extra box disappears and Received Qty counts doz.
+- [ ] Edit a pcs receipt and change it to doz (and back): the line's Received follows.
+
+**Fabric (Taga line)**
+- [ ] Add Receipt: UM **mtr** pre-selected. Qty in metres reads the same as
+      Received Qty, and a required **Qty in Taga** box appears.
+- [ ] Saving without Qty in Taga says "Qty in Taga is required". With 3075 mtr
+      + 36 Taga, the line's Received is 36 and the Processing lot shows 3,075 m.
+- [ ] Switch UM to Taga: the form is today's (Received Qty in Taga + typed metres).
+
+**Unchanged**
+- [ ] A line whose article has no Receive in (e.g. Handkerchief doz) still shows
+      UM greyed out. Challans look exactly as before.
+
 ## Copy issues (not functional bugs — flag, don't spend test time here)
 
 - [ ] `frontend/src/utils/roles.js`: the "Purchase Orders" nav item

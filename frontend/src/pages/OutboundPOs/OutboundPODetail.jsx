@@ -641,7 +641,16 @@ export default function OutboundPODetail() {
                                 )}
                                 {receipt ? (
                                   <>
-                                    <td className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''}`}>{num(receipt.received_qty)}</td>
+                                    <td className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''}`}>
+                                      {num(receipt.received_qty)}
+                                      {/* Counted in the unit it arrived in, not
+                                          the line's (migration 112): what it
+                                          counts against the order, in the
+                                          line's unit. */}
+                                      {receipt.line_qty != null && (
+                                        <div className="text-[11px] text-gray-400">= {num(receipt.line_qty)} {l.unit_metric}</div>
+                                      )}
+                                    </td>
                                     <td className={`${tdCls} text-gray-600 ${receipt.deleted_at ? 'opacity-50' : ''}`}>
                                       {/* Falls back to the line's for a receipt
                                           taken before migration 084 — that IS

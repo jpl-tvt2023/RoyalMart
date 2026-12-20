@@ -389,3 +389,64 @@ describe('Goes through Stitching', () => {
     await cleanup(created.body.category);
   });
 });
+
+// Migration 112: the unit an article ARRIVES and is billed in, when it is not
+// the unit it is ordered in -- Socks in pcs against doz, fabric in mtr against
+// Taga. Receipts are offered it first (outboundPOs.test.js covers that side).
+describe('Receive in', () => {
+  const patch = (id, body) => authed(request(app).patch(`/api/configurations/outbound-products/${id}`)).send(body);
+
+  test('is optional, and stored trimmed', async () => {
+    const plain = await createProduct({ unit_metric: 'doz' });
+    expect(plain.status).toBe(201);
+    expect(plain.body.receive_unit_metric).toBeNull();
+    const socks = await createProduct({ unit_metric: 'doz', receive_unit_metric: '  pcs ' });
+    expect(socks.status).toBe(201);
+    expect(socks.body.receive_unit_metric).toBe('pcs');
+    const listed = await authed(request(app).get('/api/configurations/outbound-products'));
+    expect(listed.body.find(r => r.id === socks.body.id).receive_unit_metric).toBe('pcs');
+    await cleanup(plain.body.category);
+    await cleanup(socks.body.category);
+  });
+
+  test('is never the unit metric itself, in any casing', async () => {
+    const res = await createProduct({ unit_metric: 'Taga', receive_unit_metric: 'taga' });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('Receive in must be a different unit from the Unit Metric');
+    const created = await createProduct({ unit_metric: 'Taga', receive_unit_metric: 'mtr' });
+    // Moving the unit metric onto it is refused the same way.
+    const clash = await patch(created.body.id, { unit_metric: 'MTR' });
+    expect(clash.status).toBe(400);
+    expect(clash.body.message).toBe('Receive in must be a different unit from the Unit Metric');
+    await cleanup(created.body.category);
+  });
+
+  test('is set, changed and cleared on an edit, and audited', async () => {
+    const created = await createProduct({ unit_metric: 'doz' });
+    const set = await patch(created.body.id, { receive_unit_metric: 'pcs' });
+    expect(set.status).toBe(200);
+    expect(set.body.receive_unit_metric).toBe('pcs');
+    // An edit that does not send it leaves it alone.
+    const other = await patch(created.body.id, { goes_to_stitching: false });
+    expect(other.body.receive_unit_metric).toBe('pcs');
+    const cleared = await patch(created.body.id, { receive_unit_metric: '' });
+    expect(cleared.body.receive_unit_metric).toBeNull();
+
+    const { rows } = await db.execute({
+      sql: `SELECT changes FROM audit_logs WHERE entity_type = 'outbound_product' AND entity_id = ?
+             AND action_type = 'OUTBOUND_PRODUCT_UPDATE' ORDER BY id`,
+      args: [String(created.body.id)],
+    });
+    const diffs = rows.map(r => JSON.stringify(r.changes || ''));
+    expect(diffs.some(d => d.includes('receive_unit_metric'))).toBe(true);
+    await cleanup(created.body.category);
+  });
+
+  // Seeded by 112 so the form offers the arrival unit from the first deploy.
+  test('the fabric the migrations seed arrives in mtr', async () => {
+    const { rows } = await db.execute(
+      "SELECT receive_unit_metric FROM outbound_products WHERE item_name = 'Handkerchief - Bundle Fabric' AND unit_metric = 'Taga'",
+    );
+    expect(rows.map(r => r.receive_unit_metric)).toEqual(['mtr']);
+  });
+});

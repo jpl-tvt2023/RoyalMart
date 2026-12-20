@@ -18,6 +18,7 @@ import {
   EMPTY_RECEIPT, INCOMING_NO_MAX, NOTE_MAX,
   receiptFieldError, stageOptionsFor, defaultReceiptStage, receiptChoiceKey, fromReceiptChoiceKey,
   isStitchingLine, receiptUmKind, receiptTakesMetres,
+  receiptUnitOptions, defaultReceiptUnit, receiptTypesLineQty, lineQtyOf,
   receiptDozensDerivable, receiptSettledDozens, receiptIsSale, receiptTakesChecker,
   outstandingOf, qtyDifference, offeredQtyDiffAction,
   receiptCountsDozens, metresPerDozen,
@@ -56,7 +57,9 @@ function Field({ label, required, children, hint, className = '' }) {
  */
 function QtyDifference({ form, setField, line, isAdd }) {
   const outstanding = outstandingOf(line);
-  const difference = qtyDifference(form.received_qty, line);
+  // In the line's unit: a delivery counted in pcs against a line in doz is
+  // measured by the dozens it makes (migration 112).
+  const difference = qtyDifference(lineQtyOf(form, line), line);
   const offered = offeredQtyDiffAction(difference);
   const unit = line.unit_metric ? ` ${line.unit_metric}` : '';
 
@@ -209,6 +212,29 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
   const perDozen = takesMetres ? metresPerDozen(metres, dozenCount) : null;
   const umLabel = form.unit_metric || line.unit_metric || '';
   const processingBlocked = stitching ? receiptStageBlockReason('Processing', kind) : null;
+  // The units this delivery may be counted in (migration 112): the article's
+  // arrival unit first, the unit ordered in, and an edited receipt's own.
+  const unitOptions = receiptUnitOptions(line, receipt?.unit_metric || null);
+  // The unit a new receipt starts in, as a primitive for the reset below.
+  const startUnit = defaultReceiptUnit(line);
+  // Counted in a unit other than the line's: what it counts against the order
+  // is worked out (pcs against doz) or typed (mtr against Taga).
+  const sameUnitAsLine = !line.unit_metric
+    || String(umLabel).trim().toLowerCase() === String(line.unit_metric).trim().toLowerCase();
+  const typesLineQty = receiptTypesLineQty(form, line);
+  const orderQty = lineQtyOf(form, line);
+
+  // A different unit can change what the goods are -- pieces cannot land at
+  // Processing -- so the stage follows when it no longer fits. The order's
+  // share is a different figure in a different unit, so it is typed afresh.
+  const setUnit = (unit) => setForm((f) => {
+    const next = { ...f, unit_metric: unit, line_qty: '' };
+    if (stitching && f.incoming_stage && receiptStageBlockReason(f.incoming_stage, umKind(unit))) {
+      next.incoming_stage = defaultReceiptStage(umKind(unit));
+      next.warehouse_id = '';
+    }
+    return next;
+  });
 
   // A receipt that never had a bill number (migration 053 synthesized those from
   // the legacy flat `received` value) stays editable without inventing one —
@@ -218,15 +244,20 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
   useEffect(() => {
     setForm(isAdd ? {
       ...EMPTY_RECEIPT,
-      unit_metric: line.unit_metric || '',
+      // The unit the goods arrive in when the article has one (Socks in pcs,
+      // fabric in mtr -- migration 112), else the one ordered in.
+      unit_metric: startUnit,
       // The first stage this delivery may take: Processing for fabric that has
       // metres, Stitching for anything bought in dozens or pieces.
-      incoming_stage: stitching ? defaultReceiptStage(umKind(line.unit_metric)) : '',
+      incoming_stage: stitching ? defaultReceiptStage(umKind(startUnit)) : '',
     } : {
       received_qty: receipt.received_qty ?? '',
       // A receipt taken before migration 084 has none of its own, so it shows
       // the line's -- which is the unit it was counted in, just never recorded.
       unit_metric: receipt.unit_metric || line.unit_metric || '',
+      // The order's share, when it was typed (mtr against Taga). Worked out or
+      // not needed otherwise.
+      line_qty: receipt.line_qty ?? '',
       received_rate: receipt.received_rate ?? '',
       bill_no: receipt.bill_no ?? '',
       incoming_no: receipt.incoming_no ?? '',
@@ -259,7 +290,7 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
     });
   // Primitives, not the line object: the page may hand over a fresh object on
   // any render, and resetting on identity would wipe what the user is typing.
-  }, [receipt, isAdd, line.unit_metric, stitching]);
+  }, [receipt, isAdd, line.unit_metric, startUnit, stitching]);
 
   // The Checked By list. Every receipt off the Stitching page asks, and on a
   // stitching line the stage can change under the user, so it is fetched once
@@ -321,6 +352,15 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
       const payload = {
         received_qty: Number(form.received_qty),
         received_rate: Number(form.received_rate),
+        // The unit it was counted in -- the line's, or the arrival unit (112).
+        // On an edit only when it moved: a restated unit re-runs the server's
+        // forwarded-lot guards for nothing.
+        ...(String(form.unit_metric ?? '').trim()
+          && (isAdd || String(form.unit_metric).trim().toLowerCase()
+            !== String(receipt.unit_metric || line.unit_metric || '').trim().toLowerCase())
+          ? { unit_metric: String(form.unit_metric).trim() } : {}),
+        // What it counts against the order, only where nothing converts it.
+        ...(typesLineQty ? { line_qty: Number(form.line_qty) } : {}),
         incoming_no: String(form.incoming_no ?? '').trim() || null,
         process_rate: form.process_rate === '' ? null : Number(form.process_rate),
         note: String(form.note ?? '').trim() || null,
@@ -458,7 +498,7 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
           <Field
             label="Received Qty"
             required
-            hint={line.unit_metric ? `In ${line.unit_metric}, as ordered` : undefined}
+            hint={umLabel ? `In ${umLabel}${sameUnitAsLine ? ', as ordered' : ''}` : undefined}
           >
             <input
               type="number" min={0.01} step="0.01"
@@ -470,19 +510,72 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
             />
           </Field>
 
-          {/* The unit the quantity above is in: the one the line was ordered in,
-              never chosen here. A delivery counted in another unit would change
-              what its quantity means -- and, with the UM deciding whether goods
-              count metres or dozens, which figures this form asks for. Stored
-              on the receipt (migration 084) so a later edit to the line cannot
-              reinterpret a past delivery; the server refuses any other unit. */}
-          <Field label="UM" required hint="As ordered on the line">
-            <input
-              value={form.unit_metric || ''}
-              disabled
-              className={`${inputCls} bg-gray-50 text-gray-500`}
-            />
-          </Field>
+          {/* The unit the quantity above is in. The one the line was ordered in,
+              or -- where the Outbound Product List names one ("Receive in",
+              migration 112) -- the unit the goods arrive and are billed in,
+              offered first: Socks in pcs against doz, fabric in mtr against
+              Taga. The line still counts in its own unit, through the box
+              beside this one. Stored on the receipt (084) so a later edit to
+              the line cannot reinterpret a past delivery; the server refuses
+              any unit not offered here. */}
+          {unitOptions.length > 1 ? (
+            <Field
+              label="UM"
+              required
+              hint={sameUnitAsLine ? 'As ordered on the line' : `As received — the line is ordered in ${line.unit_metric}`}
+            >
+              <select
+                value={form.unit_metric || ''}
+                onChange={e => setUnit(e.target.value)}
+                className={inputCls}
+              >
+                {unitOptions.map(u => (
+                  <option key={u} value={u}>
+                    {u}{String(u).toLowerCase() === String(line.unit_metric || '').toLowerCase() ? ' (as ordered)' : ''}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : (
+            <Field label="UM" required hint="As ordered on the line">
+              <input
+                value={form.unit_metric || ''}
+                disabled
+                className={`${inputCls} bg-gray-50 text-gray-500`}
+              />
+            </Field>
+          )}
+
+          {/* What a delivery counted in another unit counts against the ORDER,
+              in the line's unit -- the figure its Received, Pending and the Qty
+              difference use. Pieces against dozens are worked out; nothing
+              converts metres to Taga (a Taga varies by roll), so that is
+              counted and typed, as the Taga count always was. */}
+          {!sameUnitAsLine && (typesLineQty ? (
+            <Field
+              label={`Qty in ${line.unit_metric}`}
+              required
+              hint={`How many of the ${fmtNum(line.qty)} ${line.unit_metric} ordered — what the order counts`}
+            >
+              <input
+                type="number" min={0.01} step="0.01"
+                value={form.line_qty}
+                onChange={e => setField('line_qty', e.target.value)}
+                className={inputCls}
+              />
+            </Field>
+          ) : (
+            <Field
+              label="Counts against the order"
+              hint={`${fmtNum(form.received_qty || 0)} ${umLabel} in ${line.unit_metric} — worked out for you`}
+            >
+              <input
+                value={orderQty == null ? '' : `${fmtNum(orderQty)} ${line.unit_metric}`}
+                disabled
+                className={`${inputCls} bg-gray-50 text-gray-500`}
+              />
+            </Field>
+          ))}
 
           {/* Fabric is bought in taga and worked in metres, and no factor
               converts the two — the user counts and enters it. A UM that IS

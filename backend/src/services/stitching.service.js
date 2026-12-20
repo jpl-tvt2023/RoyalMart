@@ -247,6 +247,34 @@ const derivedDozens = (receivedQty, kind) => {
   return null;
 };
 
+// A quantity counted in one unit, restated in another -- or null when nothing
+// converts the two and the figure has to be counted and typed.
+//
+// Migration 112: a receipt may be counted in the unit the goods ARRIVE in (Socks
+// in pcs against a line ordered in doz, fabric in mtr against one in Taga), and
+// the line still counts in its own. Two names for the same unit, or two in the
+// same kind (doz and dzn), are the same quantity. Pieces and dozens are twelve
+// to the dozen, rounded to 2dp like derivedDozens. Nothing else converts: a
+// Taga varies by roll (077), so metres against Taga is typed. Twin in
+// frontend/src/utils/stitching.js -- both suites assert the same values.
+const umKey = (um) => String(um ?? '').toLowerCase().replace(/[\s.]/g, '');
+
+const convertQty = (qty, fromUm, toUm) => {
+  if (qty == null || qty === '') return null;
+  const n = Number(qty);
+  if (!Number.isFinite(n)) return null;
+  const from = umKey(fromUm);
+  const to = umKey(toUm);
+  if (!from || !to) return null;
+  if (from === to) return n;
+  const fromKind = umKind(fromUm);
+  const toKind = umKind(toUm);
+  if (fromKind && fromKind === toKind) return n;
+  if (fromKind === 'piece' && toKind === 'dozen') return Math.round((n / PIECES_PER_DOZEN) * 100) / 100;
+  if (fromKind === 'dozen' && toKind === 'piece') return Math.round(n * PIECES_PER_DOZEN * 100) / 100;
+  return null;
+};
+
 // Whether a receipt can carry metres at all: not when bought in dozens or pieces.
 const receiptHasMetres = (kind) => !countsInDozens(kind);
 
@@ -469,7 +497,7 @@ module.exports = {
   PARTY_USE_STAGES, CHALLAN_TYPES, GRADED_STAGES, GRADE_COLUMNS, RATE_STAGES, CHECKER_STAGES,
   REVERT_REASON_MAX, WRITE_OFF_REASON_MAX, CHALLAN_MAX,
   DOZEN_UMS, METRE_UMS, PIECE_UMS, PIECES_PER_DOZEN, umKind, countsInDozens, derivedDozens,
-  receiptHasMetres, receiptStageBlockReason,
+  convertQty, receiptHasMetres, receiptStageBlockReason,
   isValidStage, isValidPartyUse, isValidChallanType, isGradedStage, isRateStage, isCheckerStage,
   countsDozens, balanceUnitFor, metresPerDozen,
   partyShort, partyTag, rateTotal,
