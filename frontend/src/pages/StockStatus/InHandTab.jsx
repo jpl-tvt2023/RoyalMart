@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { AlertTriangle, ChevronDown, ChevronRight, Download } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Download } from 'lucide-react';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import { getInHand } from '../../api/stockStatus.api';
@@ -26,7 +26,7 @@ import { downloadRows, dozensOf, fmt, qty, toastMessage } from './stockStatusHel
 // Purchase Config, opened on its Stock Setup tab.
 const STOCK_SETUP_PATH = '/admin/purchase-config?tab=stockSetup';
 
-const COLS = 7;
+const COLS = 6;
 const STATUS_FILTERS = ['', STOCK_STATUS.SHORT, STOCK_STATUS.BELOW_MIN, STOCK_STATUS.OK];
 
 const inputCls = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30';
@@ -221,7 +221,6 @@ export default function InHandTab() {
                 <th className="px-4 py-3 text-right">After open POs</th>
                 <th className="px-4 py-3 text-right">Minimum</th>
                 <th className="px-4 py-3">Status</th>
-                <th className="px-2 py-3 w-8" />
               </tr>
             </thead>
             <tbody>
@@ -234,18 +233,33 @@ export default function InHandTab() {
                 const open = expanded.has(rowKey(r));
                 return (
                   <Fragment key={rowKey(r)}>
-                    <tr className="border-b border-gray-100 hover:bg-gray-50">
+                    <tr
+                      className="group border-b border-gray-100 hover:bg-gray-50 cursor-pointer"
+                      onClick={() => toggle(r)}
+                      title={open ? 'Hide details' : 'Show details'}
+                    >
                       <td className="px-4 py-3">
-                        <button type="button" onClick={() => toggle(r)} className="text-left">
-                          <span className="block text-[#003049] font-medium">{r.label}</span>
-                          <span className="block text-xs text-gray-400">
-                            {r.kind === 'raw'
-                              ? (r.articles.length
-                                ? `${r.articles.length} linked article${r.articles.length !== 1 ? 's' : ''} · ${fmt(r.packs)} pack${r.packs !== 1 ? 's' : ''}`
-                                : <span className="text-amber-600">No articles linked yet</span>)
-                              : `${r.category} · ${fmt(r.packs)} pack${r.packs !== 1 ? 's' : ''}`}
-                          </span>
-                        </button>
+                        <div className="flex items-start gap-2">
+                          {/* The row does the toggling -- this button only lets the keyboard reach it. */}
+                          <button
+                            type="button"
+                            aria-expanded={open}
+                            aria-label={`${open ? 'Hide' : 'Show'} details of ${r.label}`}
+                            className="mt-0.5 shrink-0 rounded text-gray-400 group-hover:text-[#003049] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c1121f]/30"
+                          >
+                            <ChevronDown size={16} className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+                          </button>
+                          <div>
+                            <span className="block text-[#003049] font-medium">{r.label}</span>
+                            <span className="block text-xs text-gray-400">
+                              {r.kind === 'raw'
+                                ? (r.articles.length
+                                  ? `${r.articles.length} linked article${r.articles.length !== 1 ? 's' : ''} · ${fmt(r.packs)} pack${r.packs !== 1 ? 's' : ''}`
+                                  : <span className="text-amber-600">No articles linked yet</span>)
+                                : `${r.category} · ${fmt(r.packs)} pack${r.packs !== 1 ? 's' : ''}`}
+                            </span>
+                          </div>
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">
                         {qty(r.in_stock, r.unit)}
@@ -263,11 +277,6 @@ export default function InHandTab() {
                         {r.min_stock == null ? <span className="text-gray-300">—</span> : qty(r.min_stock, r.unit)}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap"><Badge color={STATUS_BADGE[r.status]}>{r.status}</Badge></td>
-                      <td className="px-2 py-3">
-                        <button type="button" onClick={() => toggle(r)} className="text-gray-400 hover:text-[#003049]" title={open ? 'Hide details' : 'Show details'}>
-                          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                        </button>
-                      </td>
                     </tr>
                     {open && (
                       <tr className="border-b border-gray-100 bg-gray-50/60">
