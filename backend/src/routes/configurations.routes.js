@@ -89,13 +89,13 @@ router.post('/floors',       auth, canAdminOnly, floors.create);
 router.patch('/floors/:id',  auth, canAdminOnly, floors.update);
 router.delete('/floors/:id', auth, canAdminOnly, floors.remove);
 
-// Stock Setup (114) -- which raw product each stickered Raw Material article
-// counts as, and the minimum stock per item, both read by Stocks -> Stock
-// Status. Admin -> Purchase Config, so its own See / Edit: unlike the masters
-// above, the GET is not a shared lookup (it carries stock), so it needs view.
-router.get('/stock-setup',            auth, requirePage('purchase_config', 'view'), stockStatus.setupList);
-router.patch('/stock-setup/links',    auth, canAdminOnly, stockStatus.saveLinks);
-router.patch('/stock-setup/minimum',  auth, canAdminOnly, stockStatus.updateMinimum);
+// Stock Setup (114) -- one table of articles: which raw product each Raw
+// Material article counts as, and each article's minimum, both read by Stocks
+// -> Stock Status, saved together by one PATCH. Admin -> Purchase Config, so
+// its own See / Edit: unlike the masters above, the GET is not a shared lookup
+// (it carries stock), so it needs view.
+router.get('/stock-setup',   auth, requirePage('purchase_config', 'view'), stockStatus.setupList);
+router.patch('/stock-setup', auth, canAdminOnly, stockStatus.saveSetup);
 
 // Barcode Station settings (098) -- the shared PIN, sign-in lock and sticker
 // size. Admin/Owner only, reads included: nothing here is for anyone else.

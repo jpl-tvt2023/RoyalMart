@@ -16,10 +16,11 @@ const { rawProductKeys, suggestRawProduct } = require('../src/services/rawProduc
 //   not Deleted), exploded through vendor code -> SKU -> recipe. A raw product's
 //   stock is its linked articles', dozens x 12 = pieces. After = stock - demand.
 //   Short below 0, Below minimum under the minimum, else OK -- no overstock.
-//   STOCK SETUP (Admin -> Purchase Config, its own See / Edit) -- LINKS: only
-//   a Raw Material article in dozens or pieces counts as a raw product, one at
-//   most, and Packaging Items no longer sets one. MINIMUMS: audited. The page
-//   itself is read-only.
+//   STOCK SETUP (Admin -> Purchase Config, its own See / Edit) -- one table of
+//   articles, one Save. LINKS: only a Raw Material article in dozens or pieces
+//   counts as a raw product, one at most, and Packaging Items no longer sets
+//   one. MINIMUMS: per article, in its own unit, audited -- a raw product's is
+//   its linked articles', in pieces, added up. The page itself is read-only.
 //   IN TRANSIT -- two tabs: lots Pending/Partial at Processing, Stitching or
 //   Packing, and outbound PO lines not fully received.
 // Messages are asserted verbatim where src/utils/stockStatus.js mirrors them.
@@ -40,10 +41,10 @@ const asStation = (r) => r.set('Authorization', `Bearer ${stationToken}`);
 const inHand = (as = asAdmin) => as(request(app).get('/api/stock-status/in-hand'));
 const inStitching = (as = asAdmin) => as(request(app).get('/api/stock-status/in-transit/stitching'));
 const onOrder = (as = asAdmin) => as(request(app).get('/api/stock-status/in-transit/purchase-orders'));
-// Admin -> Purchase Config -> Stock Setup: the links and the minimums.
+// Admin -> Purchase Config -> Stock Setup: the links and the minimums, one
+// table, one Save.
 const stockSetup = (as = asAdmin) => as(request(app).get('/api/configurations/stock-setup'));
-const setMin = (body, as = asAdmin) => as(request(app).patch('/api/configurations/stock-setup/minimum')).send(body);
-const saveLinks = (links, as = asAdmin) => as(request(app).patch('/api/configurations/stock-setup/links')).send({ links });
+const saveSetup = (rows, as = asAdmin) => as(request(app).patch('/api/configurations/stock-setup')).send({ rows });
 const scan = (keys) => asStation(request(app).post('/api/station/counts/today/scans'))
   .send({ operator: OP, floor_id: fx.floorId, keys: keys.map(String) });
 
@@ -312,9 +313,11 @@ describe('In Hand: T-1 stock against open POs', () => {
     expect((await onOrder(asStockOnly)).status).toBe(403);
   });
 
-  test('the page has nothing to write: the old minimum route is gone', async () => {
+  test('the page has nothing to write, and the old setup routes are gone', async () => {
     expect((await asAdmin(request(app).patch('/api/stock-status/minimum')).send({ kind: 'raw', id: fx.rawId, min_stock: 1 })).status).toBe(404);
     expect((await asAdmin(request(app).patch('/api/packaging-raw-materials/raw-links')).send({ links: [] })).status).toBe(404);
+    expect((await asAdmin(request(app).patch('/api/configurations/stock-setup/links')).send({ links: [] })).status).toBe(404);
+    expect((await asAdmin(request(app).patch('/api/configurations/stock-setup/minimum')).send({ kind: 'raw', id: fx.rawId, min_stock: 1 })).status).toBe(404);
   });
 
   test('with no finished count yet there is no stock date and nothing in stock', async () => {
@@ -360,25 +363,32 @@ describe('In Hand: T-1 stock against open POs', () => {
     ]));
   });
 
-  test('In Hand counts the stickered Raw Material articles not yet linked; Stock Setup lists them with a suggestion', async () => {
+  test('In Hand counts the stickered Raw Material articles not yet linked; Stock Setup lists every article, with a suggestion where it may link', async () => {
     expect((await inHand()).body.unlinked_count).toBe(1);
     const res = await stockSetup();
     expect(res.status).toBe(200);
     expect(res.body.stock_date).toBe(fx.yesterday);
-    const offered = res.body.links.find((u) => u.id === fx.hankyId);
-    expect(offered).toMatchObject({ packs: 2, qty: 10, raw_product_id: null, raw_product_name: null, suggested_raw_product_id: fx.rawId });
-    // Never stickered, and Taga: neither is offered. Others (tape) are
-    // consumables, never offered.
-    expect(res.body.links.find((u) => u.id === fx.fabricId)).toBeUndefined();
-    expect(res.body.links.find((u) => u.id === fx.tapeId)).toBeUndefined();
+    expect(res.body).not.toHaveProperty('links');
+    expect(res.body).not.toHaveProperty('minimums');
+    const row = (id) => res.body.rows.find((r) => r.id === id);
+    expect(row(fx.hankyId)).toMatchObject({
+      section: 'raw', linkable: true, packs: 2, qty: 10, unit_metric: 'doz',
+      raw_product_id: null, raw_product_name: null, suggested_raw_product_id: fx.rawId, min_stock: null,
+    });
+    // Every other article In Hand counts is a row too, in its category's
+    // section, with nothing to link -- the barcode though never stickered,
+    // since a recipe names it.
+    expect(row(fx.tapeId)).toMatchObject({ section: 'others', linkable: false, suggested_raw_product_id: null, unit_metric: 'pcs' });
+    expect(row(fx.boxId)).toMatchObject({ section: 'packaging', linkable: false });
+    expect(row(fx.barcodeId)).toMatchObject({ section: 'barcode', linkable: false, packs: 0 });
+    // Never stickered, in no recipe, no minimum: the Taga fabric is no row.
+    expect(row(fx.fabricId)).toBeUndefined();
+    // A raw product is no row of its own: its minimum is its articles'.
+    expect(res.body.rows.some((r) => r.label === fx.rawName)).toBe(false);
+    const order = ['raw', 'packaging', 'barcode', 'others'];
+    const sections = res.body.rows.map((r) => order.indexOf(r.section));
+    expect(sections).toEqual([...sections].sort((a, b) => a - b));
     expect(res.body.raw_products).toEqual(expect.arrayContaining([{ id: fx.rawId, name: fx.rawName }]));
-    // Minimums: In Hand's items -- the raw product in pieces, every article
-    // not linked to one in its own unit.
-    expect(res.body.minimums).toEqual(expect.arrayContaining([
-      expect.objectContaining({ section: 'raw', kind: 'raw', id: fx.rawId, unit: 'pcs', min_stock: null }),
-      expect.objectContaining({ section: 'others', kind: 'article', id: fx.hankyId, unit: 'doz', in_stock: 10 }),
-      expect.objectContaining({ section: 'packaging', kind: 'article', id: fx.boxId, unit: 'pcs' }),
-    ]));
   });
 
   test('Stock Setup needs Purchase Config: Procurement Status is not enough', async () => {
@@ -391,16 +401,17 @@ describe('In Hand: T-1 stock against open POs', () => {
 
 describe('Linking articles to raw products (Stock Setup)', () => {
   test('refuses Packaging, Taga, an unknown raw product, a missing or repeated article -- and saves nothing', async () => {
-    expect((await saveLinks([{ id: fx.boxId, raw_product_id: fx.rawId }])).body.message)
+    expect((await saveSetup([{ id: fx.boxId, raw_product_id: fx.rawId }])).body.message)
       .toBe(`SS Box ${fx.tag}: Only Raw Material articles can count as a raw product`);
-    expect((await saveLinks([{ id: fx.fabricId, raw_product_id: fx.rawId }])).body.message)
+    expect((await saveSetup([{ id: fx.fabricId, raw_product_id: fx.rawId }])).body.message)
       .toBe(`SS Fabric ${fx.tag}: Only articles counted in dozens or pieces can count as a raw product`);
-    const bad = await saveLinks([{ id: fx.hankyId, raw_product_id: fx.rawId }, { id: fx.boxId, raw_product_id: fx.rawId }]);
+    const bad = await saveSetup([{ id: fx.hankyId, raw_product_id: fx.rawId }, { id: fx.boxId, raw_product_id: fx.rawId }]);
     expect(bad.status).toBe(400);
-    expect((await saveLinks([{ id: fx.hankyId, raw_product_id: 99999999 }])).status).toBe(400);
-    expect((await saveLinks([{ id: 99999999, raw_product_id: fx.rawId }])).status).toBe(404);
-    expect((await saveLinks([{ id: fx.hankyId, raw_product_id: null }, { id: fx.hankyId, raw_product_id: fx.rawId }])).body.message)
+    expect((await saveSetup([{ id: fx.hankyId, raw_product_id: 99999999 }])).status).toBe(400);
+    expect((await saveSetup([{ id: 99999999, raw_product_id: fx.rawId }])).status).toBe(404);
+    expect((await saveSetup([{ id: fx.hankyId, raw_product_id: null }, { id: fx.hankyId, raw_product_id: fx.rawId }])).body.message)
       .toBe('An article is listed twice');
+    expect((await saveSetup([])).body.message).toBe('rows must be a non-empty array');
     const { rows } = await db.execute({ sql: 'SELECT raw_product_id FROM packaging_raw_materials WHERE id = ?', args: [fx.hankyId] });
     expect(rows[0].raw_product_id).toBeNull();
   });
@@ -408,21 +419,21 @@ describe('Linking articles to raw products (Stock Setup)', () => {
   test('needs Purchase Config edit -- not Packaging Items, not Procurement Status, not Purchase Config view', async () => {
     for (const pages of [{ packaging: 'edit' }, { procurement: 'edit' }, { purchase_config: 'view' }]) {
       const as = await userWithPages(pages);
-      expect((await saveLinks([{ id: fx.hankyId, raw_product_id: fx.rawId }], as)).status).toBe(403);
+      expect((await saveSetup([{ id: fx.hankyId, raw_product_id: fx.rawId }], as)).status).toBe(403);
     }
     // Purchase Config edit may save -- here a no-op, the hanky still unlinked.
     const asConfigEditor = await userWithPages({ purchase_config: 'edit' });
-    const ok = await saveLinks([{ id: fx.hankyId, raw_product_id: null }], asConfigEditor);
+    const ok = await saveSetup([{ id: fx.hankyId, raw_product_id: null }], asConfigEditor);
     expect(ok.status).toBe(200);
     expect(ok.body).toEqual({ updated: 0 });
   });
 
   test('a link moves the stock under the raw product, in pieces, and is audited', async () => {
-    const res = await saveLinks([{ id: fx.hankyId, raw_product_id: fx.rawId }]);
+    const res = await saveSetup([{ id: fx.hankyId, raw_product_id: fx.rawId }]);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ updated: 1 });
     // Saving the same again changes nothing.
-    expect((await saveLinks([{ id: fx.hankyId, raw_product_id: fx.rawId }])).body).toEqual({ updated: 0 });
+    expect((await saveSetup([{ id: fx.hankyId, raw_product_id: fx.rawId }])).body).toEqual({ updated: 0 });
 
     const { rows: audit } = await db.execute({
       sql: "SELECT action_type, description FROM audit_logs WHERE entity_type = 'packaging_raw_material' AND entity_id = ? ORDER BY id DESC LIMIT 1",
@@ -436,13 +447,13 @@ describe('Linking articles to raw products (Stock Setup)', () => {
     // 2 packs x 5 dozen = 120 pcs, against 60 pcs for the open PO.
     const raw = rowOf(hand.body, 'raw', fx.rawId);
     expect(raw).toMatchObject({ in_stock: 120, packs: 2, demand: 60, after: 60, status: 'OK' });
-    expect(raw.articles).toEqual([{ id: fx.hankyId, label: `${fx.rawItem} · 1200 ${fx.rawName}`, unit_metric: 'doz', packs: 2, qty: 10, pieces: 120 }]);
+    expect(raw.articles).toEqual([{ id: fx.hankyId, label: `${fx.rawItem} · 1200 ${fx.rawName}`, unit_metric: 'doz', packs: 2, qty: 10, pieces: 120, min_stock: null }]);
 
-    // Stock Setup lists it as linked, with no suggestion, and its minimum now
-    // belongs to the raw product.
+    // Stock Setup still lists it -- linked now, with no suggestion -- and it
+    // keeps a minimum of its own (none yet).
     const setup = (await stockSetup()).body;
-    expect(setup.links.find((u) => u.id === fx.hankyId)).toMatchObject({ raw_product_id: fx.rawId, raw_product_name: fx.rawName, suggested_raw_product_id: null });
-    expect(setup.minimums.find((m) => m.kind === 'article' && m.id === fx.hankyId)).toBeUndefined();
+    expect(setup.rows.find((u) => u.id === fx.hankyId))
+      .toMatchObject({ section: 'raw', raw_product_id: fx.rawId, raw_product_name: fx.rawName, suggested_raw_product_id: null, min_stock: null });
   });
 
   test('Packaging Items no longer sets a link, and will not edit a linked article into one that cannot be', async () => {
@@ -473,45 +484,73 @@ describe('Linking articles to raw products (Stock Setup)', () => {
   });
 });
 
-describe('Minimums (Stock Setup)', () => {
-  test('validated with the mirrored messages, and refused on a linked article', async () => {
-    expect((await setMin({ kind: 'raw', id: fx.rawId, min_stock: '-5' })).body.message).toBe('Minimum must be a number >= 0');
-    expect((await setMin({ kind: 'raw', id: fx.rawId, min_stock: '1.2345' })).body.message).toBe('Minimum can have at most 3 decimal places');
-    expect((await setMin({ kind: 'shelf', id: fx.rawId, min_stock: 1 })).status).toBe(400);
-    expect((await setMin({ kind: 'raw', id: 99999999, min_stock: 1 })).status).toBe(404);
-    expect((await setMin({ kind: 'article', id: fx.hankyId, min_stock: 1 })).body.message)
-      .toBe(`This article counts as ${fx.rawName} — set the minimum on ${fx.rawName} instead`);
+describe('Minimums (Stock Setup): per article, in its own unit', () => {
+  test('validated with the mirrored messages, prefixed with the article -- all or none', async () => {
+    const tape = `SS Tape ${fx.tag}`;
+    expect((await saveSetup([{ id: fx.tapeId, min_stock: '-5' }])).body.message).toBe(`${tape}: Minimum must be a number >= 0`);
+    expect((await saveSetup([{ id: fx.tapeId, min_stock: '1.2345' }])).body.message).toBe(`${tape}: Minimum can have at most 3 decimal places`);
+    expect((await saveSetup([{ id: fx.tapeId, min_stock: MIN_STOCK_MAX + 1 }])).body.message).toBe(`${tape}: Minimum cannot be more than ${MIN_STOCK_MAX}`);
+    // A good minimum beside a bad link: neither is saved.
+    expect((await saveSetup([{ id: fx.tapeId, min_stock: 5 }, { id: fx.boxId, raw_product_id: fx.rawId }])).status).toBe(400);
+    const { rows } = await db.execute({ sql: 'SELECT min_stock FROM packaging_raw_materials WHERE id = ?', args: [fx.tapeId] });
+    expect(rows[0].min_stock).toBeNull();
   });
 
   test('needs Purchase Config edit; Procurement Status edit is not enough', async () => {
     const asProcurement = await userWithPages({ procurement: 'edit' });
     expect((await inHand(asProcurement)).status).toBe(200);
-    expect((await setMin({ kind: 'raw', id: fx.rawId, min_stock: 100 }, asProcurement)).status).toBe(403);
+    expect((await saveSetup([{ id: fx.tapeId, min_stock: 24 }], asProcurement)).status).toBe(403);
     const asConfigViewer = await userWithPages({ purchase_config: 'view' });
-    expect((await setMin({ kind: 'raw', id: fx.rawId, min_stock: 100 }, asConfigViewer)).status).toBe(403);
+    expect((await saveSetup([{ id: fx.tapeId, min_stock: 24 }], asConfigViewer)).status).toBe(403);
   });
 
-  test('a minimum above what is left is Below minimum; clearing it is OK again -- both audited', async () => {
-    const set = await setMin({ kind: 'raw', id: fx.rawId, min_stock: '100' });
+  test("an article's minimum above what is left is Below minimum; cleared, it is OK again -- both audited", async () => {
+    const set = await saveSetup([{ id: fx.tapeId, min_stock: '24' }]);
     expect(set.status).toBe(200);
-    expect(set.body).toEqual({ kind: 'raw', id: fx.rawId, min_stock: 100 });
-    expect(rowOf((await inHand()).body, 'raw', fx.rawId)).toMatchObject({ after: 60, min_stock: 100, status: 'Below minimum' });
-    expect((await stockSetup()).body.minimums.find((m) => m.kind === 'raw' && m.id === fx.rawId)).toMatchObject({ min_stock: 100 });
-
-    expect((await setMin({ kind: 'article', id: fx.tapeId, min_stock: 24 })).status).toBe(200);
+    expect(set.body).toEqual({ updated: 1 });
     expect(rowOf((await inHand()).body, 'article', fx.tapeId)).toMatchObject({ in_stock: 0, min_stock: 24, status: 'Below minimum' });
+    expect((await stockSetup()).body.rows.find((r) => r.id === fx.tapeId)).toMatchObject({ min_stock: 24, unit_metric: 'pcs' });
+    // The same again writes nothing.
+    expect((await saveSetup([{ id: fx.tapeId, min_stock: 24 }])).body).toEqual({ updated: 0 });
 
-    expect((await setMin({ kind: 'raw', id: fx.rawId, min_stock: '' })).body.min_stock).toBeNull();
-    expect(rowOf((await inHand()).body, 'raw', fx.rawId)).toMatchObject({ min_stock: null, status: 'OK' });
+    expect((await saveSetup([{ id: fx.tapeId, min_stock: '' }])).body).toEqual({ updated: 1 });
+    expect(rowOf((await inHand()).body, 'article', fx.tapeId)).toMatchObject({ min_stock: null, status: 'OK' });
 
     const { rows } = await db.execute({
-      sql: "SELECT description, changes FROM audit_logs WHERE action_type = 'STOCK_MINIMUM_UPDATE' AND entity_type = 'raw_product' AND entity_id = ? ORDER BY id",
-      args: [fx.rawId],
+      sql: "SELECT description FROM audit_logs WHERE action_type = 'STOCK_MINIMUM_UPDATE' AND entity_type = 'packaging_raw_material' AND entity_id = ? ORDER BY id",
+      args: [fx.tapeId],
     });
     expect(rows.map((r) => r.description)).toEqual([
-      `Set the stock minimum for ${fx.rawName} to 100 pcs`,
-      `Cleared the stock minimum for ${fx.rawName}`,
+      `Set the stock minimum for Others / SS Tape ${fx.tag} to 24 pcs`,
+      `Cleared the stock minimum for Others / SS Tape ${fx.tag}`,
     ]);
+  });
+
+  test("a raw product's minimum is its linked articles', in pieces, added up", async () => {
+    // The hanky counts as the raw product (linked above) and still takes a
+    // minimum of its own: 10 doz = 120 pcs, against 60 pcs left after the PO.
+    expect((await saveSetup([{ id: fx.hankyId, min_stock: 10 }])).body).toEqual({ updated: 1 });
+    const raw = rowOf((await inHand()).body, 'raw', fx.rawId);
+    expect(raw).toMatchObject({ in_stock: 120, after: 60, min_stock: 120, status: 'Below minimum' });
+    expect(raw.articles).toEqual([expect.objectContaining({ id: fx.hankyId, min_stock: 10 })]);
+
+    // A second article, in pieces, linked and given a minimum in one row: its
+    // 6 pcs are added, and each change is its own audit row.
+    const loose = await insertId(
+      "INSERT INTO packaging_raw_materials (category, item_name, variant, unit_metric) VALUES ('Raw Material', ?, 'SS loose', 'pcs') RETURNING id",
+      [fx.rawItem],
+    );
+    expect((await saveSetup([{ id: loose, raw_product_id: fx.rawId, min_stock: 6 }])).body).toEqual({ updated: 1 });
+    expect(rowOf((await inHand()).body, 'raw', fx.rawId)).toMatchObject({ min_stock: 126, status: 'Below minimum' });
+    const { rows: audits } = await db.execute({
+      sql: "SELECT action_type FROM audit_logs WHERE entity_type = 'packaging_raw_material' AND entity_id = ? ORDER BY id",
+      args: [loose],
+    });
+    expect(audits.map((a) => a.action_type)).toEqual(['PACKAGING_RAW_MATERIAL_RAW_LINK', 'STOCK_MINIMUM_UPDATE']);
+
+    // Both cleared, the raw product has none and is OK again.
+    expect((await saveSetup([{ id: fx.hankyId, min_stock: '' }, { id: loose, raw_product_id: null, min_stock: null }])).body).toEqual({ updated: 2 });
+    expect(rowOf((await inHand()).body, 'raw', fx.rawId)).toMatchObject({ min_stock: null, status: 'OK' });
   });
 
   test('a section reads Short first, then Below minimum, then OK', async () => {
@@ -532,7 +571,7 @@ describe('Minimums (Stock Setup)', () => {
       "INSERT INTO packaging_raw_materials (category, item_name, variant, unit_metric) VALUES ('Raw Material', ?, 'SS temp', 'doz') RETURNING id",
       [fx.rawItem],
     );
-    expect((await saveLinks([{ id: articleId, raw_product_id: temp.body.id }])).status).toBe(200);
+    expect((await saveSetup([{ id: articleId, raw_product_id: temp.body.id }])).status).toBe(200);
     await db.execute({ sql: 'DELETE FROM raw_products WHERE id = ?', args: [temp.body.id] });
     const { rows } = await db.execute({ sql: 'SELECT raw_product_id FROM packaging_raw_materials WHERE id = ?', args: [articleId] });
     expect(rows[0].raw_product_id).toBeNull();

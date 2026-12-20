@@ -11,7 +11,8 @@
 //   procurement explosion: PO line -> vendor code -> SKU -> recipe.
 //     raw        one row per raw product (the recipes' broad buckets, in
 //                PIECES), its stock the sum of the articles linked to it
-//                (packaging_raw_materials.raw_product_id), dozens x 12
+//                (packaging_raw_materials.raw_product_id), dozens x 12 --
+//                and its minimum the sum of theirs, the same way
 //     packaging  one row per Packaging article, recipe and stock by id
 //     barcode    one row per Barcode article, the same
 //     others     every other article not linked to a raw product -- no recipe
@@ -25,9 +26,12 @@
 //   (Purchase Orders)  outbound PO lines not yet fully received (RECEIVED_SQL)
 //
 // STOCK SETUP (client 2026-12-20: "not configurable there", "the linking part
-//   should be on a separate page") -- which raw product each stickered Raw
-//   Material article counts as, and the minimum per item. Purchase Config's
-//   own See / Edit.
+//   should be on a separate page") -- one table of articles (2026-12-21:
+//   "minimums should not be a separate tab"): which raw product each Raw
+//   Material article counts as, and each article's minimum, in its own unit.
+//   A raw product has no minimum of its own any more -- raw_products.min_stock
+//   (114) is not read -- it is its articles', added up in pieces. Purchase
+//   Config's own See / Edit.
 //
 // Nothing here is stored but the links and the minimums. Stock, demand, what
 // is left and the status are worked out on every read.
@@ -57,6 +61,12 @@ const sectionOf = (category) => {
   if (c === 'barcode') return 'barcode';
   return 'others';
 };
+// Stock Setup's sections go by the article's own category. (In Hand's raw
+// section is its raw products, so there an unlinked Raw Material article sits
+// under Others.)
+const setupSectionOf = (category) =>
+  (String(category || '').trim().toLowerCase() === RAW_MATERIAL_CATEGORY.toLowerCase() ? 'raw' : sectionOf(category));
+const isBlank = (v) => v == null || String(v).trim() === '';
 const listEnvelope = (rows) => ({ rows, total: rows.length, page: 1, page_size: rows.length });
 
 // Open marketplace PO demand, one row per item per PO. `idSql` names the item
@@ -142,15 +152,15 @@ function byNeed(a, b) {
 //   rows      In Hand's rows: every raw product, and every article not linked
 //             to one that was ever stickered, is in a recipe, has open demand
 //             or has a minimum -- with stock, demand, after and status
-//   linkable  every Raw Material article that may count as a raw product
-//             (rawLinkError), with its stock, its link and whether it was
-//             ever stickered
+//   catalog   every article, with its stock, whether it may count as a raw
+//             product (rawLinkError), whether it does, and whether it is
+//             `relevant` -- the test above for an In Hand row, link or no link
 async function loadStockItems() {
   const { day, today } = await stockDate();
   const [held, articlesRes, rawRes, rawDemandRes, articleDemandRes, recipeRes, stickeredRes, openRes, unmappedRes] = await Promise.all([
     heldOn(day),
     db.execute('SELECT id, category, item_name, variant, unit_metric, raw_product_id, min_stock FROM packaging_raw_materials'),
-    db.execute('SELECT id, name, min_stock FROM raw_products ORDER BY name COLLATE NOCASE'),
+    db.execute('SELECT id, name FROM raw_products ORDER BY name COLLATE NOCASE'),
     db.execute(DEMAND_SQL('product_requirements', 'req.raw_product_id')),
     db.execute(DEMAND_SQL(ARTICLE_RECIPES, 'req.packaging_raw_material_id')),
     db.execute(`SELECT packaging_raw_material_id AS id FROM product_packaging_requirements
@@ -170,7 +180,7 @@ async function loadStockItems() {
   const articleDemand = groupDemand(articleDemandRes.rows);
   const inRecipe = new Set(recipeRes.rows.map(r => Number(r.id)));
   const stickered = new Set(stickeredRes.rows.map(r => Number(r.id)));
-  const rawProducts = rawRes.rows.map(r => ({ id: Number(r.id), name: r.name, min_stock: r.min_stock == null ? null : Number(r.min_stock) }));
+  const rawProducts = rawRes.rows.map(r => ({ id: Number(r.id), name: r.name }));
   const rawById = new Map(rawProducts.map(r => [r.id, r]));
 
   const articles = articlesRes.rows.map(a => ({
@@ -193,32 +203,37 @@ async function loadStockItems() {
   for (const rp of rawProducts) {
     const linked = (linkedTo.get(rp.id) || []).map(a => {
       const s = stockOf(a.id);
-      return { id: a.id, label: articleLabel(a), unit_metric: a.unit_metric, packs: s.packs, qty: round3(s.qty), pieces: toPieces(s.qty, a.unit_metric) || 0 };
+      return {
+        id: a.id, label: articleLabel(a), unit_metric: a.unit_metric, packs: s.packs, qty: round3(s.qty),
+        pieces: toPieces(s.qty, a.unit_metric) || 0, min_stock: a.min_stock,
+      };
     }).sort((x, y) => y.pieces - x.pieces || x.label.localeCompare(y.label));
+    // Its minimum is its articles' (client 2026-12-21: minimums are set per
+    // article), in pieces, added up -- none when none of them has one.
+    const withMin = linked.filter(a => a.min_stock != null);
     const demand = rawDemand.get(rp.id) || { total: 0, pos: [] };
     rows.push(finishRow({
       section: 'raw', kind: 'raw', id: rp.id, label: rp.name, unit: 'pcs',
       packs: linked.reduce((s, a) => s + a.packs, 0),
       in_stock: linked.reduce((s, a) => s + a.pieces, 0),
-      demand: demand.total, min_stock: rp.min_stock,
+      demand: demand.total,
+      min_stock: withMin.length ? round3(withMin.reduce((s, a) => s + (toPieces(a.min_stock, a.unit_metric) || 0), 0)) : null,
       articles: linked, pos: demand.pos,
     }));
   }
 
   // Every other article, unless it counts as a raw product.
-  const linkable = [];
+  const catalog = [];
   for (const a of articles) {
     const s = stockOf(a.id);
-    if (!rawLinkError(a)) {
-      linkable.push({
-        ...a, label: articleLabel(a), packs: s.packs, qty: round3(s.qty), stickered: stickered.has(a.id),
-        raw_product_name: isLinked(a) ? rawById.get(a.raw_product_id).name : null,
-      });
-    }
-    if (isLinked(a)) continue;
     const demand = articleDemand.get(a.id) || { total: 0, pos: [] };
     const relevant = stickered.has(a.id) || inRecipe.has(a.id) || demand.total > 0 || a.min_stock != null || s.packs > 0;
-    if (!relevant) continue;
+    catalog.push({
+      ...a, label: articleLabel(a), packs: s.packs, qty: round3(s.qty), stickered: stickered.has(a.id), relevant,
+      linkable: !rawLinkError(a), linked: isLinked(a),
+      raw_product_name: isLinked(a) ? rawById.get(a.raw_product_id).name : null,
+    });
+    if (isLinked(a) || !relevant) continue;
     rows.push(finishRow({
       section: sectionOf(a.category), kind: 'article', id: a.id,
       category: a.category, item_name: a.item_name, variant: a.variant,
@@ -228,7 +243,7 @@ async function loadStockItems() {
   }
 
   return {
-    day, today, rows, linkable, rawProducts,
+    day, today, rows, catalog, rawProducts,
     openPoCount: Number(openRes.rows[0].n) || 0,
     unmapped: unmappedRes.rows,
   };
@@ -248,7 +263,7 @@ async function inHand(req, res, next) {
       raw_material_category: RAW_MATERIAL_CATEGORY,
       // Stickered Raw Material articles the recipes cannot see yet -- linked
       // on Admin -> Purchase Config -> Stock Setup.
-      unlinked_count: items.linkable.filter(a => a.stickered && a.raw_product_name == null).length,
+      unlinked_count: items.catalog.filter(a => a.linkable && a.stickered && !a.linked).length,
       rows,
     });
   } catch (err) { next(err); }
@@ -289,11 +304,11 @@ async function inTransitPurchaseOrders(req, res, next) {
 }
 
 // GET /api/configurations/stock-setup -- Admin -> Purchase Config -> Stock
-// Setup, Purchase Config view.
-//   links     the Raw Material articles that may count as a raw product and
-//             were ever stickered or are linked already -- unlinked first, each
-//             with the server's best guess (rawProductLinks.service.js)
-//   minimums  In Hand's items, each with its minimum
+// Setup, Purchase Config view. One row per article In Hand counts, or that
+// is linked, in sections by its category: which raw product it counts as --
+// with the server's best guess while it is unlinked and may link
+// (rawProductLinks.service.js) -- and its minimum, in its own unit. Raw
+// Material reads unlinked first, most stock first, the rest by name.
 async function setupList(req, res, next) {
   try {
     const [items, { rows: descRows }] = await Promise.all([loadStockItems(), db.execute(SKU_DESCRIPTIONS_SQL)]);
@@ -301,45 +316,40 @@ async function setupList(req, res, next) {
     for (const d of descRows) described.get(Number(d.id))?.descriptions.push(d.description);
     const keyed = rawProductKeys([...described.values()]);
 
-    const links = items.linkable
-      .filter(a => a.stickered || a.raw_product_name != null)
+    const needsLink = (r) => (r.linkable && r.raw_product_id == null ? 0 : 1);
+    const rows = items.catalog
+      .filter(a => a.relevant || a.linked)
       .map(a => ({
-        id: a.id, category: a.category, item_name: a.item_name, variant: a.variant, unit_metric: a.unit_metric,
+        id: a.id, section: setupSectionOf(a.category),
+        category: a.category, item_name: a.item_name, variant: a.variant, unit_metric: a.unit_metric,
         label: a.label, packs: a.packs, qty: a.qty,
-        raw_product_id: a.raw_product_name != null ? a.raw_product_id : null,
+        linkable: a.linkable,
+        raw_product_id: a.linked ? a.raw_product_id : null,
         raw_product_name: a.raw_product_name,
-        suggested_raw_product_id: a.raw_product_name == null ? suggestRawProduct(a, keyed) : null,
+        suggested_raw_product_id: a.linkable && !a.linked ? suggestRawProduct(a, keyed) : null,
+        min_stock: a.min_stock,
       }))
-      .sort((x, y) => (x.raw_product_id == null ? 0 : 1) - (y.raw_product_id == null ? 0 : 1) || y.qty - x.qty || byLabel(x, y));
+      .sort((x, y) => SECTIONS.indexOf(x.section) - SECTIONS.indexOf(y.section)
+        || (x.section === 'raw' ? needsLink(x) - needsLink(y) || y.qty - x.qty : 0)
+        || byLabel(x, y));
 
-    const minimums = items.rows
-      .map(r => ({
-        section: r.section, kind: r.kind, id: r.id, label: r.label,
-        category: r.kind === 'raw' ? null : r.category, unit: r.unit,
-        packs: r.packs, in_stock: r.in_stock, min_stock: r.min_stock,
-      }))
-      .sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section) || byLabel(a, b));
-
-    res.json({
-      stock_date: items.day,
-      raw_products: items.rawProducts.map(({ id, name }) => ({ id, name })),
-      links,
-      minimums,
-    });
+    res.json({ stock_date: items.day, raw_products: items.rawProducts, rows });
   } catch (err) { next(err); }
 }
 
-// PATCH /api/configurations/stock-setup/links { links: [{ id, raw_product_id|null }] }
-// Which raw product each article counts as -- many at once, all or none, one
-// audit row per article that actually changed. Purchase Config edit.
-async function saveLinks(req, res, next) {
+// PATCH /api/configurations/stock-setup { rows: [{ id, raw_product_id?, min_stock? }] }
+// Stock Setup's one Save: which raw product each article counts as, and its
+// minimum (in its own unit, blank for none) -- many at once, all or none. A
+// field left out is left alone, only what changed is written, and each change
+// is one audit row on the article. Purchase Config edit.
+async function saveSetup(req, res, next) {
   try {
-    const { links } = req.body || {};
-    if (!Array.isArray(links) || links.length === 0) return res.status(400).json({ message: 'links must be a non-empty array' });
-    if (links.length > BULK_LIMIT) return res.status(400).json({ message: `Too many rows; max ${BULK_LIMIT}` });
+    const { rows: input } = req.body || {};
+    if (!Array.isArray(input) || input.length === 0) return res.status(400).json({ message: 'rows must be a non-empty array' });
+    if (input.length > BULK_LIMIT) return res.status(400).json({ message: `Too many rows; max ${BULK_LIMIT}` });
 
-    const ids = links.map(l => Number(l?.id));
-    if (ids.some(id => !Number.isInteger(id) || id <= 0)) return res.status(400).json({ message: 'Every link needs an article id' });
+    const ids = input.map(r => Number(r?.id));
+    if (ids.some(id => !Number.isInteger(id) || id <= 0)) return res.status(400).json({ message: 'Every row needs an article id' });
     if (new Set(ids).size !== ids.length) return res.status(400).json({ message: 'An article is listed twice' });
 
     const placeholders = ids.map(() => '?').join(',');
@@ -350,40 +360,77 @@ async function saveLinks(req, res, next) {
     const byId = new Map(found.map(a => [Number(a.id), a]));
     const rawName = new Map(rawProducts.map(rp => [Number(rp.id), rp.name]));
 
+    // Every row is checked before anything is written. A field is checked only
+    // when it changes, so a row saved for its minimum never trips over a link
+    // it already had.
     const changes = [];
-    for (const l of links) {
-      const article = byId.get(Number(l.id));
+    for (const r of input) {
+      const article = byId.get(Number(r.id));
       if (!article) return res.status(404).json({ message: 'An article in the list no longer exists' });
-      const label = `${article.item_name}${article.variant ? ` · ${article.variant}` : ''}`;
-      const raw = l.raw_product_id;
-      const rawId = raw == null || String(raw).trim() === '' ? null : Number(raw);
-      if (rawId != null) {
-        if (!rawName.has(rawId)) return res.status(400).json({ message: `${label}: that raw product no longer exists` });
-        const linkError = rawLinkError(article);
-        if (linkError) return res.status(400).json({ message: `${label}: ${linkError}` });
+      const label = articleLabel(article);
+      const change = { article, label };
+
+      if ('raw_product_id' in r) {
+        const rawId = isBlank(r.raw_product_id) ? null : Number(r.raw_product_id);
+        if ((article.raw_product_id == null ? null : Number(article.raw_product_id)) !== rawId) {
+          if (rawId != null) {
+            if (!rawName.has(rawId)) return res.status(400).json({ message: `${label}: that raw product no longer exists` });
+            const linkError = rawLinkError(article);
+            if (linkError) return res.status(400).json({ message: `${label}: ${linkError}` });
+          }
+          change.link = { rawId };
+        }
       }
-      if ((article.raw_product_id == null ? null : Number(article.raw_product_id)) !== rawId) changes.push({ article, rawId, label });
+
+      if ('min_stock' in r) {
+        const minError = minStockError(r.min_stock);
+        if (minError) return res.status(400).json({ message: `${label}: ${minError}` });
+        const min = normMinStock(r.min_stock);
+        if ((article.min_stock == null ? null : Number(article.min_stock)) !== min) change.minimum = { min };
+      }
+
+      if (change.link || change.minimum) changes.push(change);
     }
 
     const tx = await db.transaction('write');
     try {
-      for (const { article, rawId, label } of changes) {
+      for (const { article, label, link, minimum } of changes) {
+        const sets = [];
+        const args = [];
+        if (link) { sets.push('raw_product_id = ?'); args.push(link.rawId); }
+        if (minimum) { sets.push('min_stock = ?'); args.push(minimum.min); }
         const { rows: [after] } = await tx.execute({
-          sql: `UPDATE packaging_raw_materials SET raw_product_id = ?, updated_by = ?, updated_at = datetime('now')
+          sql: `UPDATE packaging_raw_materials SET ${sets.join(', ')}, updated_by = ?, updated_at = datetime('now')
                 WHERE id = ? RETURNING *`,
-          args: [rawId, req.user.id, article.id],
+          args: [...args, req.user.id, article.id],
         });
-        await logAction({
-          client: tx,
-          userId: req.user.id,
-          actionType: 'PACKAGING_RAW_MATERIAL_RAW_LINK',
-          description: rawId == null
-            ? `${label} no longer counts as a raw product`
-            : `${label} counts as raw product ${rawName.get(rawId)}`,
-          entityType: 'packaging_raw_material',
-          entityId: article.id,
-          changes: diffFields(article, after, ['raw_product_id']),
-        });
+        if (link) {
+          await logAction({
+            client: tx,
+            userId: req.user.id,
+            actionType: 'PACKAGING_RAW_MATERIAL_RAW_LINK',
+            description: link.rawId == null
+              ? `${label} no longer counts as a raw product`
+              : `${label} counts as raw product ${rawName.get(link.rawId)}`,
+            entityType: 'packaging_raw_material',
+            entityId: article.id,
+            changes: diffFields(article, after, ['raw_product_id']),
+          });
+        }
+        if (minimum) {
+          const name = `${article.category} / ${article.item_name}${article.variant ? ` / ${article.variant}` : ''}`;
+          await logAction({
+            client: tx,
+            userId: req.user.id,
+            actionType: 'STOCK_MINIMUM_UPDATE',
+            description: minimum.min == null
+              ? `Cleared the stock minimum for ${name}`
+              : `Set the stock minimum for ${name} to ${minimum.min} ${article.unit_metric}`,
+            entityType: 'packaging_raw_material',
+            entityId: article.id,
+            changes: diffFields(article, after, ['min_stock']),
+          });
+        }
       }
       await tx.commit();
     } catch (e) {
@@ -394,68 +441,7 @@ async function saveLinks(req, res, next) {
   } catch (err) { next(err); }
 }
 
-const MINIMUM_TARGETS = {
-  raw: { table: 'raw_products', entityType: 'raw_product', name: (r) => r.name, unit: () => 'pcs' },
-  article: {
-    table: 'packaging_raw_materials', entityType: 'packaging_raw_material',
-    name: (r) => `${r.category} / ${r.item_name}${r.variant ? ` / ${r.variant}` : ''}`,
-    unit: (r) => r.unit_metric,
-  },
-};
-
-// PATCH /api/configurations/stock-setup/minimum { kind: 'raw'|'article', id, min_stock }
-// Blank clears it. Audited on the item itself, so its history shows the
-// change. Purchase Config edit.
-async function updateMinimum(req, res, next) {
-  try {
-    const { kind, id } = req.body || {};
-    const target = MINIMUM_TARGETS[kind];
-    if (!target) return res.status(400).json({ message: 'kind must be raw or article' });
-    const itemId = Number(id);
-    if (!Number.isInteger(itemId) || itemId <= 0) return res.status(400).json({ message: 'id is required' });
-    const err = minStockError(req.body.min_stock);
-    if (err) return res.status(400).json({ message: err });
-    const minStock = normMinStock(req.body.min_stock);
-
-    const { rows: existing } = await db.execute({ sql: `SELECT * FROM ${target.table} WHERE id = ?`, args: [itemId] });
-    if (!existing.length) return res.status(404).json({ message: 'Item not found' });
-    const before = existing[0];
-
-    // A linked article is counted under its raw product, so that is where its
-    // minimum belongs -- one of its own would never be read.
-    if (kind === 'article' && before.raw_product_id != null) {
-      const { rows: rp } = await db.execute({ sql: 'SELECT name FROM raw_products WHERE id = ?', args: [before.raw_product_id] });
-      if (rp.length) return res.status(400).json({ message: `This article counts as ${rp[0].name} — set the minimum on ${rp[0].name} instead` });
-    }
-
-    const tx = await db.transaction('write');
-    let after;
-    try {
-      ({ rows: [after] } = await tx.execute({
-        sql: `UPDATE ${target.table} SET min_stock = ?, updated_by = ?, updated_at = datetime('now') WHERE id = ? RETURNING *`,
-        args: [minStock, req.user.id, itemId],
-      }));
-      await logAction({
-        client: tx,
-        userId: req.user.id,
-        actionType: 'STOCK_MINIMUM_UPDATE',
-        description: minStock == null
-          ? `Cleared the stock minimum for ${target.name(before)}`
-          : `Set the stock minimum for ${target.name(before)} to ${minStock} ${target.unit(before)}`,
-        entityType: target.entityType,
-        entityId: itemId,
-        changes: diffFields(before, after, ['min_stock']),
-      });
-      await tx.commit();
-    } catch (e) {
-      await tx.rollback();
-      throw e;
-    }
-    res.json({ kind, id: itemId, min_stock: after.min_stock == null ? null : Number(after.min_stock) });
-  } catch (err) { next(err); }
-}
-
 module.exports = {
   inHand, inTransitStitching, inTransitPurchaseOrders,
-  setupList, saveLinks, updateMinimum,
+  setupList, saveSetup,
 };
