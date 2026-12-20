@@ -8,7 +8,7 @@ import {
   challanError, revertReasonError, CHALLAN_MAX, REVERT_REASON_MAX, fmtQty,
   writeOffReasonError, WRITE_OFF_REASON_MAX, STATUSES, OPEN_STATUSES, statusesFor,
   GRADED_STAGES, isGradedStage, GRADE_COLUMNS, gradesOf, RATE_STAGES, isRateStage,
-  umKind, countsInDozens, derivedDozens, receiptHasMetres, receiptStageBlockReason,
+  umKind, countsInDozens, derivedDozens, convertQty, receiptHasMetres, receiptStageBlockReason,
   DOZEN_UMS, METRE_UMS, PIECE_UMS, CHECKER_STAGES, isCheckerStage,
 } from '../stitching';
 
@@ -354,5 +354,19 @@ describe('what a UM means', () => {
       .toBe('Processing counts metres — goods bought in dozens or pieces cannot be received there');
     expect(receiptStageBlockReason('Processing', umKind('mtr'))).toBeNull();
     expect(receiptStageBlockReason('Stitching', umKind('pcs'))).toBeNull();
+  });
+
+  // Migration 112: a receipt counted in the unit the goods arrive in, restated
+  // in the line's. The backend's stitching.test.js asserts the same values.
+  test('what one unit is in another', () => {
+    expect(convertQty(3600, 'pcs', 'doz')).toBe(300);
+    expect(convertQty(3605, 'pcs', 'doz')).toBe(300.42);
+    expect(convertQty(25, 'Dzn', 'pcs')).toBe(300);
+    expect(convertQty(40, 'doz', 'dozen')).toBe(40);
+    expect(convertQty(36, 'Taga', 'taga')).toBe(36);
+    expect(convertQty(3075, 'mtr', 'Taga')).toBeNull();
+    expect(convertQty(3075, 'mtr', 'meters')).toBe(3075);
+    expect(convertQty('', 'pcs', 'doz')).toBeNull();
+    expect(convertQty(10, '', 'doz')).toBeNull();
   });
 });
