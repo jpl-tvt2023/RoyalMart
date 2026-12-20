@@ -1,12 +1,14 @@
 import api from './axios';
 
 // Stocks -> Stock Status (migration 114) -- /api/stock-status, the Procurement
-// Status page key.
+// Status page key. Read-only: which raw product an article counts as, and the
+// minimums, are set on Admin -> Purchase Config -> Stock Setup
+// (stockSetup.api.js).
 //
 // In Hand: the stock held at the latest FINISHED count (T-1) against what Open
 // marketplace POs still need. { stock_date, today, open_po_count,
-// unmapped_line_count, unmapped_samples, raw_products, rows, unlinked } -- rows
-// carry section raw | packaging | barcode | others, in_stock, demand, after,
+// unmapped_line_count, unmapped_samples, unlinked_count, rows } -- rows carry
+// section raw | packaging | barcode | others, in_stock, demand, after,
 // min_stock, status, and the POs (and, for a raw product, the linked articles)
 // behind them.
 export async function getInHand() {
@@ -14,16 +16,16 @@ export async function getInHand() {
   return data;
 }
 
-// In Transit: lots still at Processing / Stitching / Packing, and outbound PO
-// lines not yet fully received. { stitching, on_order }.
-export async function getInTransit() {
-  const { data } = await api.get('/stock-status/in-transit');
+// In Transit (stitching): lots still at Processing / Stitching / Packing.
+// { rows, total, page, page_size }.
+export async function getInTransitStitching() {
+  const { data } = await api.get('/stock-status/in-transit/stitching');
   return data;
 }
 
-// { kind: 'raw' | 'article', id, min_stock } -- blank clears it. Procurement
-// Status edit.
-export async function updateMinimum(body) {
-  const { data } = await api.patch('/stock-status/minimum', body);
+// In Transit (Purchase Orders): outbound PO lines not yet fully received.
+// { rows, total, page, page_size }.
+export async function getInTransitPurchaseOrders() {
+  const { data } = await api.get('/stock-status/in-transit/purchase-orders');
   return data;
 }

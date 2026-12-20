@@ -2,23 +2,28 @@ import AppShell from '../../components/layout/AppShell';
 import { useSessionState } from '../../hooks/useSessionState';
 import InHandTab from './InHandTab';
 import InTransitTab from './InTransitTab';
+import PurchaseOrdersTab from './PurchaseOrdersTab';
 
 // Stocks -> Stock Status (migration 114, client 2026-12-20). The page whoever
-// sees Procurement Status sees (no page key of its own).
+// sees Procurement Status sees (no page key of its own), and read-only: which
+// raw product an article counts as, and the minimums, are set on Admin ->
+// Purchase Config -> Stock Setup.
 //
-//   In Hand     the stock held at the latest FINISHED count (T-1 -- today's
-//               count is not finished until the evening), what Open
-//               marketplace POs still need, and what is left after them:
-//               Short, Below minimum, or OK. No overstock, by the client's
-//               choice. Raw products take their stock from the articles linked
-//               to them (Link articles).
-//   In Transit  goods on the way, never added into In Hand: lots still at
-//               Processing, Stitching or Packing, and supplier orders not yet
-//               received.
+//   In Hand                       the stock held at the latest FINISHED count
+//                                 (T-1 -- today's count is not finished until
+//                                 the evening), what Open marketplace POs still
+//                                 need, and what is left after them: Short,
+//                                 Below minimum, or OK. No overstock, by the
+//                                 client's choice.
+//   In Transit (stitching)        lots still at Processing, Stitching or
+//                                 Packing.
+//   In Transit (Purchase Orders)  supplier orders not yet fully received.
+// Neither In Transit tab is ever added into In Hand.
 
 const TABS = [
   { key: 'hand', label: 'In Hand', subtitle: 'Stock at the last finished count, against what open POs still need' },
-  { key: 'transit', label: 'In Transit (stitching)', subtitle: 'Goods still in the Stitching workflow, and supplier orders not yet received' },
+  { key: 'transit', label: 'In Transit (stitching)', subtitle: 'Goods still in the Stitching workflow — Processing, Stitching and Packing' },
+  { key: 'orders', label: 'In Transit (Purchase Orders)', subtitle: 'Supplier orders (outbound POs) not yet fully received' },
 ];
 
 export default function StockStatusPage() {
@@ -50,6 +55,7 @@ export default function StockStatusPage() {
       {/* Keyed so a tab switch remounts rather than reusing the last tab's rows. */}
       {current.key === 'hand' && <InHandTab key="hand" />}
       {current.key === 'transit' && <InTransitTab key="transit" />}
+      {current.key === 'orders' && <PurchaseOrdersTab key="orders" />}
     </AppShell>
   );
 }

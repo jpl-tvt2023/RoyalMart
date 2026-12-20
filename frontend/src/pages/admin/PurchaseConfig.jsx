@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom';
 import AppShell from '../../components/layout/AppShell';
 import MasterTab from '../Configurations/MasterTab';
 import OutboundProductsTab from '../Configurations/OutboundProductsTab';
@@ -6,6 +7,7 @@ import StitchingPartiesTab from '../Configurations/StitchingPartiesTab';
 import WarehousesTab from '../Configurations/WarehousesTab';
 import BarcodeStationTab from '../Configurations/BarcodeStationTab';
 import FloorsTab from '../Configurations/FloorsTab';
+import StockSetupTab from '../Configurations/StockSetupTab';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useRBAC } from '../../hooks/useRBAC';
 import { PAGE } from '../../utils/permissions';
@@ -20,6 +22,9 @@ const TABS = [
   { key: 'stitchingParties', label: 'Stitching Parties' },
   { key: 'warehouses', label: 'Warehouses' },
   { key: 'floors', label: 'Floors' },
+  // What Stocks -> Stock Status reads: article -> raw product links and the
+  // minimums (114, client 2026-12-20 -- "on a separate page").
+  { key: 'stockSetup', label: 'Stock Setup' },
   // The PIN stays with Admin/Owner even when Purchase Config is given to a role (111).
   { key: 'barcodeStation', label: 'Barcode Station', adminOnly: true },
 ];
@@ -31,6 +36,7 @@ const SUBTITLES = {
   stitchingParties: 'Who material is sent to, and which jobs each party may be given',
   warehouses: 'Our own warehouses — where finished stock sits at the end of the Stitching chain',
   floors: 'Where Barcode Station stock is — the floor each pack was last scanned on, and the warehouse each floor is in',
+  stockSetup: 'Which raw product each stickered article counts as, and the minimum stock to keep — used by Stocks → Stock Status',
   barcodeStation: 'The public page warehouse staff label incoming stock on: its PIN, label page and link',
 };
 
@@ -38,9 +44,18 @@ export default function PurchaseConfig() {
   const { isAdmin } = useRBAC();
   const tabs = TABS.filter(t => !t.adminOnly || isAdmin);
   const [storedTab, setTab] = useSessionState('purchaseConfig.tab', 'global');
+  // A deep link (?tab=stockSetup, from Stock Status) wins over the remembered
+  // tab until a tab is clicked, which also drops it from the address.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlTab = searchParams.get('tab');
+  const wanted = urlTab && tabs.some(t => t.key === urlTab) ? urlTab : storedTab;
   // A session that stored a tab key from an earlier layout would otherwise render
   // no body and highlight no button.
-  const tab = tabs.some(t => t.key === storedTab) ? storedTab : 'global';
+  const tab = tabs.some(t => t.key === wanted) ? wanted : 'global';
+  const pickTab = (key) => {
+    setTab(key);
+    if (urlTab) setSearchParams({}, { replace: true });
+  };
 
   return (
     <AppShell>
@@ -54,7 +69,7 @@ export default function PurchaseConfig() {
           <button
             key={t.key}
             type="button"
-            onClick={() => setTab(t.key)}
+            onClick={() => pickTab(t.key)}
             className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${tab === t.key ? 'border-[#c1121f] text-[#c1121f]' : 'border-transparent text-gray-500 hover:text-[#003049]'}`}
           >
             {t.label}
@@ -79,6 +94,7 @@ export default function PurchaseConfig() {
       {tab === 'stitchingParties' && <StitchingPartiesTab />}
       {tab === 'warehouses' && <WarehousesTab />}
       {tab === 'floors' && <FloorsTab />}
+      {tab === 'stockSetup' && <StockSetupTab />}
       {tab === 'barcodeStation' && <BarcodeStationTab />}
     </AppShell>
   );

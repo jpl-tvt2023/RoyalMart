@@ -1,25 +1,30 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
-import { Download } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import { getStockSummary, listStockStickers } from '../../api/stock.api';
 import { formatDate } from '../../utils/formatters';
 import { articleText, fmt, toastMessage } from './stockHelpers';
 
-// Current stock: one row per article and floor -- WHERE the stock is. A pack
-// sits on the floor of its latest day's scan. A sticker never scanned is in no
-// figure here (client, 2026-12-16): it counts only from its first scan, which
-// also gives it its floor. Packs move between floors as a matter of course
-// (no "wrong floor" since 2026-11-27).
+// Current stock: ONE ROW PER ARTICLE with its totals (client 2026-12-20: no
+// Floor column, no floor filter). Clicking a row shows how much of it is on
+// each floor -- a pack sits on the floor of its latest day's scan. A sticker
+// never scanned is in no figure here (client, 2026-12-16): it counts only from
+// its first scan, which also gives it its floor. Packs move between floors as
+// a matter of course (no "wrong floor" since 2026-11-27).
 // Packs scanned today are In Stock already -- an evening delivery shows the
 // moment it is scanned -- while Out moves only when a day finishes at midnight.
-// Pieces are pack size x packs, so a part-used pack counts in full until its
+// Quantity is pack size x packs, so a part-used pack counts in full until its
 // sticker stops being scanned.
 //
-// ADMIN/OWNER get a Download XLSX: sheet "Stock" is this table (with the
-// floor filter applied), sheet "Stickers" the packs behind it, one row per
-// sticker WITH its key (/api/stock/keys, Admin-only -- staff never see keys).
+// /api/stock/summary still answers per article AND floor; the grouping is done
+// here, so the floor rows are on hand for the breakdown and the XLSX.
+//
+// ADMIN/OWNER get a Download XLSX: sheet "Stock" is this table (per article),
+// "By floor" the per-floor rows behind it, and "Stickers" every pack behind
+// them, one row per sticker WITH its key (/api/stock/keys, Admin-only --
+// staff never see keys).
 
 const COLS = 5;
 
@@ -42,15 +47,50 @@ function downloadSheets(filename, sheets) {
   XLSX.writeFile(wb, `${filename}-${stamp}.xlsx`);
 }
 
+// One row per article, its floors kept for the breakdown -- in the server's
+// article order (category, item, variant), each article's floors by how much
+// is on them, most first.
+function byArticle(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    if (!groups.has(r.article_id)) {
+      groups.set(r.article_id, {
+        article_id: r.article_id, category: r.category, item_name: r.item_name, variant: r.variant, unit_metric: r.unit_metric,
+        in_stock_packs: 0, in_stock_pcs: 0, out_last_packs: 0, out_last_pcs: 0, floors: [],
+      });
+    }
+    const g = groups.get(r.article_id);
+    g.in_stock_packs += r.in_stock_packs;
+    g.in_stock_pcs += r.in_stock_pcs;
+    g.out_last_packs += r.out_last_packs;
+    g.out_last_pcs += r.out_last_pcs;
+    g.floors.push(r);
+  }
+  for (const g of groups.values()) {
+    g.floors.sort((a, b) => b.in_stock_pcs - a.in_stock_pcs || String(a.floor_name || '').localeCompare(String(b.floor_name || '')));
+  }
+  return [...groups.values()];
+}
+
 // Numbers stay numbers, so the sheet can be summed and filtered.
 const STOCK_COLUMNS = [
   { header: 'Article', get: articleText, wch: 40 },
-  { header: 'Floor', key: 'floor_name' },
+  { header: 'Floors', get: (r) => r.floors.filter((f) => f.in_stock_packs > 0).length, wch: 8 },
   { header: 'In stock (packs)', key: 'in_stock_packs', wch: 16 },
-  { header: 'In stock (pcs)', key: 'in_stock_pcs', wch: 16 },
+  { header: 'In stock (qty)', key: 'in_stock_pcs', wch: 16 },
   { header: 'Unit', key: 'unit_metric', wch: 8 },
   { header: 'Went Out on last count (packs)', key: 'out_last_packs', wch: 28 },
-  { header: 'Went Out on last count (pcs)', key: 'out_last_pcs', wch: 28 },
+  { header: 'Went Out on last count (qty)', key: 'out_last_pcs', wch: 28 },
+];
+
+const BY_FLOOR_COLUMNS = [
+  { header: 'Article', get: articleText, wch: 40 },
+  { header: 'Floor', key: 'floor_name' },
+  { header: 'In stock (packs)', key: 'in_stock_packs', wch: 16 },
+  { header: 'In stock (qty)', key: 'in_stock_pcs', wch: 16 },
+  { header: 'Unit', key: 'unit_metric', wch: 8 },
+  { header: 'Went Out on last count (packs)', key: 'out_last_packs', wch: 28 },
+  { header: 'Went Out on last count (qty)', key: 'out_last_pcs', wch: 28 },
 ];
 
 const STATUS_TEXT = { in_stock: 'In stock', out: 'Went Out on last count' };
@@ -72,13 +112,14 @@ const STICKER_COLUMNS = [
   { header: 'Stickered on', key: 'stickered_on', wch: 13 },
 ];
 
-const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const withUnit = (n, unit) => `${fmt(n)}${unit ? ` ${unit}` : ''}`;
+const outText = (packs, pcs, unit) => (packs ? `${fmt(packs)} (${withUnit(pcs, unit)})` : '—');
 
 export default function CurrentStockTab({ isAdmin }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [floorFilter, setFloorFilter] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [expanded, setExpanded] = useState(() => new Set());
 
   useEffect(() => {
     getStockSummary()
@@ -87,28 +128,26 @@ export default function CurrentStockTab({ isAdmin }) {
       .finally(() => setLoading(false));
   }, []);
 
-  const onFloor = (r) => !floorFilter || r.floor_id === Number(floorFilter);
-  const rows = (data?.rows || []).filter(onFloor);
-  // The filter offers the floors packs were scanned on.
-  const floors = [...new Map((data?.rows || []).filter((r) => r.floor_id != null).map((r) => [r.floor_id, r.floor_name])).entries()]
-    .sort((a, b) => a[1].localeCompare(b[1]));
+  const articles = byArticle(data?.rows || []);
   const t = data?.totals;
 
-  // Both sheets are fetched fresh at the same moment, so they agree with each
-  // other (and the table is refreshed to match the file).
+  const toggle = (id) => setExpanded((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
+  // All three sheets are fetched fresh at the same moment, so they agree with
+  // each other (and the table is refreshed to match the file).
   const download = async () => {
     setExporting(true);
     try {
-      const [summary, stickers] = await Promise.all([
-        getStockSummary(),
-        listStockStickers(floorFilter ? { floor_id: Number(floorFilter) } : {}),
-      ]);
+      const [summary, stickers] = await Promise.all([getStockSummary(), listStockStickers({})]);
       setData(summary);
-      const stockRows = summary.rows.filter(onFloor);
-      if (!stockRows.length && !stickers.rows.length) { toast('Nothing to download yet'); return; }
-      const floorName = floorFilter ? floors.find(([id]) => id === Number(floorFilter))?.[1] : null;
-      downloadSheets(floorName ? `current-stock-${slug(floorName)}` : 'current-stock', [
-        { name: 'Stock', columns: STOCK_COLUMNS, rows: stockRows },
+      if (!summary.rows.length && !stickers.rows.length) { toast('Nothing to download yet'); return; }
+      downloadSheets('current-stock', [
+        { name: 'Stock', columns: STOCK_COLUMNS, rows: byArticle(summary.rows) },
+        { name: 'By floor', columns: BY_FLOOR_COLUMNS, rows: summary.rows },
         { name: 'Stickers', columns: STICKER_COLUMNS, rows: stickers.rows },
       ]);
     } catch (err) {
@@ -138,27 +177,19 @@ export default function CurrentStockTab({ isAdmin }) {
                 {fmt(data.today.scanned)} pack{data.today.scanned !== 1 ? 's' : ''} scanned so far today (already in stock here).
               </span>
             )}
+            <span className="ml-1 text-gray-500">Click an article for its floors.</span>
           </p>
-          <div className="flex flex-wrap items-end gap-3">
-            <label className="block w-48">
-              <span className="block text-xs font-medium text-gray-600 mb-1">Floor</span>
-              <select value={floorFilter} onChange={(e) => setFloorFilter(e.target.value)} className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30">
-                <option value="">All floors</option>
-                {floors.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-              </select>
-            </label>
-            {isAdmin && (
-              <Button
-                variant="outline"
-                onClick={download}
-                loading={exporting}
-                disabled={loading}
-                title="Two sheets: this table, and every pack behind it with its sticker key (Admin/Owner only)"
-              >
-                <Download size={16} />Download XLSX
-              </Button>
-            )}
-          </div>
+          {isAdmin && (
+            <Button
+              variant="outline"
+              onClick={download}
+              loading={exporting}
+              disabled={loading}
+              title="Three sheets: this table, its floors, and every pack behind it with its sticker key (Admin/Owner only)"
+            >
+              <Download size={16} />Download XLSX
+            </Button>
+          )}
         </div>
 
         <div className="overflow-x-auto">
@@ -166,10 +197,10 @@ export default function CurrentStockTab({ isAdmin }) {
             <thead className="sticky top-0 z-10 bg-gray-50 text-left text-xs font-semibold text-gray-600 uppercase tracking-wide">
               <tr>
                 <th className="px-4 py-3">Article</th>
-                <th className="px-4 py-3">Floor</th>
                 <th className="px-4 py-3 text-right">In stock (packs)</th>
-                <th className="px-4 py-3 text-right">In stock (pcs)</th>
+                <th className="px-4 py-3 text-right">In stock (qty)</th>
                 <th className="px-4 py-3 text-right">Out on last count</th>
+                <th className="px-2 py-3 w-8" />
               </tr>
             </thead>
             <tbody>
@@ -178,19 +209,60 @@ export default function CurrentStockTab({ isAdmin }) {
                   {Array.from({ length: COLS }).map((__, j) => <td key={j} className="px-4 py-3"><div className="h-4 bg-gray-100 rounded animate-pulse" /></td>)}
                 </tr>
               ))}
-              {!loading && rows.map((r) => (
-                <tr key={`${r.article_id}:${r.floor_id}`} className="border-b border-gray-100 hover:bg-gray-50">
-                  <td className="px-4 py-3 text-[#003049] font-medium">{articleText(r)}</td>
-                  <td className="px-4 py-3 whitespace-nowrap">{r.floor_name || '—'}</td>
-                  <td className="px-4 py-3 text-right tabular-nums font-semibold">{fmt(r.in_stock_packs)}</td>
-                  <td className="px-4 py-3 text-right tabular-nums">{fmt(r.in_stock_pcs)}{r.unit_metric ? ` ${r.unit_metric}` : ''}</td>
-                  <td className="px-4 py-3 text-right tabular-nums">{r.out_last_packs ? `${fmt(r.out_last_packs)} (${fmt(r.out_last_pcs)})` : '—'}</td>
-                </tr>
-              ))}
+              {!loading && articles.map((a) => {
+                const open = expanded.has(a.article_id);
+                const stocked = a.floors.filter((f) => f.in_stock_packs > 0).length;
+                return (
+                  <Fragment key={a.article_id}>
+                    <tr
+                      className="border-b border-gray-100 hover:bg-gray-50 cursor-pointer"
+                      onClick={() => toggle(a.article_id)}
+                      title={open ? 'Hide floors' : 'Show floors'}
+                    >
+                      <td className="px-4 py-3">
+                        <span className="block text-[#003049] font-medium">{articleText(a)}</span>
+                        <span className="block text-xs text-gray-400">
+                          {stocked ? `On ${stocked} floor${stocked !== 1 ? 's' : ''}` : 'None in stock'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums font-semibold">{fmt(a.in_stock_packs)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums">{withUnit(a.in_stock_pcs, a.unit_metric)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums">{outText(a.out_last_packs, a.out_last_pcs, a.unit_metric)}</td>
+                      <td className="px-2 py-3 text-gray-400">{open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</td>
+                    </tr>
+                    {open && (
+                      <tr className="border-b border-gray-100 bg-gray-50/60">
+                        <td colSpan={COLS} className="px-4 py-3">
+                          <table className="w-full max-w-2xl text-xs">
+                            <thead>
+                              <tr className="text-left text-gray-500 uppercase tracking-wide">
+                                <th className="py-1.5 pr-2 font-semibold">Floor</th>
+                                <th className="py-1.5 pr-2 font-semibold text-right">In stock (packs)</th>
+                                <th className="py-1.5 pr-2 font-semibold text-right">In stock (qty)</th>
+                                <th className="py-1.5 font-semibold text-right">Out on last count</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {a.floors.map((f) => (
+                                <tr key={`${a.article_id}:${f.floor_id}`} className="border-t border-gray-100">
+                                  <td className="py-1.5 pr-2 text-gray-700">{f.floor_name || '—'}</td>
+                                  <td className="py-1.5 pr-2 text-right tabular-nums font-medium text-[#003049]">{fmt(f.in_stock_packs)}</td>
+                                  <td className="py-1.5 pr-2 text-right tabular-nums">{withUnit(f.in_stock_pcs, f.unit_metric)}</td>
+                                  <td className="py-1.5 text-right tabular-nums text-gray-500">{outText(f.out_last_packs, f.out_last_pcs, f.unit_metric)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
             </tbody>
           </table>
-          {!loading && !rows.length && (
-            <p className="text-center text-sm text-gray-500 py-10">No stickered stock{floorFilter ? ' on this floor' : ''} yet.</p>
+          {!loading && !articles.length && (
+            <p className="text-center text-sm text-gray-500 py-10">No stickered stock yet.</p>
           )}
         </div>
       </section>
