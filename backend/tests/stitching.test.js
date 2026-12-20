@@ -2816,6 +2816,21 @@ describe('Goods bought in dozens or pieces, and Third Party receipts', () => {
     expect(svc.receiptStageBlockReason('Processing', svc.umKind('pcs')))
       .toBe('Processing counts metres — goods bought in dozens or pieces cannot be received there');
     expect(svc.receiptStageBlockReason('Processing', svc.umKind('mtr'))).toBeNull();
+    // Migration 113: Write off / Rollover on a challan -- the frontend asserts the same.
+    expect(svc.CHALLAN_DIFF_ACTIONS).toEqual(['write_off', 'rollover']);
+    expect(svc.offeredChallanDiff(-2)).toBe('write_off');
+    expect(svc.offeredChallanDiff(2)).toBe('rollover');
+    expect(svc.offeredChallanDiff(0.004)).toBeNull();
+    expect(svc.offeredChallanDiff(null)).toBeNull();
+    expect(svc.challanDiffError(null, -2, '')).toBeNull();
+    expect(svc.challanDiffError('write_off', 0, 'x')).toBe('Nothing to write off — this challan sends all that is left on the lot');
+    expect(svc.challanDiffError('rollover', -2, 'x')).toBe('Nothing to roll over — this challan does not send more than is left');
+    expect(svc.challanDiffError('write_off', -2, ' ')).toBe('A reason is required to write material off');
+    expect(svc.challanDiffError('rollover', 2, '')).toBe('A reason is required to roll over the excess');
+    expect(svc.challanDiffError('rollover', 2, 'x'.repeat(301))).toBe('Reason can be at most 300 characters');
+    expect(svc.challanDiffError('rollover', 2, 'extra pieces')).toBeNull();
+    expect(svc.balanceOf(100, 102)).toBe(0);
+
     // Migration 112: a receipt in the unit the goods arrive in, restated in the line's.
     expect(svc.convertQty(3600, 'pcs', 'doz')).toBe(300);
     expect(svc.convertQty(3605, 'pcs', 'doz')).toBe(300.42);
@@ -3488,5 +3503,153 @@ describe('Warehouses', () => {
     const movedIn = await patchReceipt(poId, lineId, other.body.id, { incoming_stage: 'Warehouse', warehouse_id: w.id });
     expect(movedIn.status).toBe(400);
     expect(movedIn.body.message).toBe(`${w.name} is no longer active — pick another warehouse`);
+  });
+});
+
+
+// Migration 113 (client 2026-12-20): the PO receipt's Write off / Rollover on a
+// challan, measured against what is left on the lot. Write off takes the rest
+// off the lot in the same save; Rollover accepts sending more than it held.
+describe('Write off and Rollover on a challan', () => {
+  // A Stitching lot of 40 dozen, out of 96 metres.
+  async function stitchingLot() {
+    const { receiptId } = await processingLot({ qty: 100 });
+    const r = await api.forward({
+      parent_src: 'receipt', parent_id: receiptId, party_name: 'Dye',
+      sent_qty: 100, received_qty: 96, received_dozens: 40,
+    });
+    expect(r.status).toBe(201);
+    return { receiptId, id: r.body.id };
+  }
+  const stitchingRow = async (id) => findLot((await api.listStage({ stage: 'Stitching' })).body.rows, 'entry', id);
+  const toPacking = (id, grades, extra = {}) => api.forward({
+    parent_src: 'entry', parent_id: id, target_stage: 'Packing', party_name: 'Stitcher', grades, ...extra,
+  });
+
+  test('Write off takes what the challan leaves behind off the lot, in the same save', async () => {
+    const { id } = await stitchingLot();
+    const res = await toPacking(id, { Fresh: 38 }, { qty_diff_action: 'write_off', qty_diff_reason: 'shortage' });
+    expect(res.status).toBe(201);
+    expect(res.body.written_off).toBe(2);
+    expect(res.body.rolled_over).toBeNull();
+
+    const lot = await stitchingRow(id);
+    expect(lot.balance).toBe(0);
+    expect(lot.status).toBe('Forwarded');
+    // The same row the lot's own Write off makes: under the lot, with its reason.
+    const writeOffs = lot.outgoing.filter(c => c.is_write_off);
+    expect(writeOffs).toHaveLength(1);
+    expect(writeOffs[0]).toMatchObject({ sent_dozens: 2, write_off_reason: 'shortage', challan_no: null });
+
+    const { rows } = await db.execute({
+      sql: "SELECT description FROM audit_logs WHERE action_type = 'STITCHING_WRITE_OFF' AND entity_id = ?",
+      args: [writeOffs[0].id],
+    });
+    expect(rows[0].description).toMatch(/Wrote off 2 dozen at Stitching .* with challan CH-.* — shortage$/);
+  });
+
+  test('without the box, the rest simply stays on the lot', async () => {
+    const { id } = await stitchingLot();
+    expect((await toPacking(id, { Fresh: 38 })).status).toBe(201);
+    const lot = await stitchingRow(id);
+    expect(lot.balance).toBe(2);
+    expect(lot.status).toBe('Partial');
+  });
+
+  test('Write off needs something left behind, and a reason', async () => {
+    const { id } = await stitchingLot();
+    const all = await toPacking(id, { Fresh: 40 }, { qty_diff_action: 'write_off', qty_diff_reason: 'x' });
+    expect(all.status).toBe(400);
+    expect(all.body.message).toBe('Nothing to write off — this challan sends all that is left on the lot');
+    const bare = await toPacking(id, { Fresh: 38 }, { qty_diff_action: 'write_off', qty_diff_reason: '  ' });
+    expect(bare.status).toBe(400);
+    expect(bare.body.message).toBe('A reason is required to write material off');
+    // Nothing was saved by either.
+    expect((await stitchingRow(id)).balance).toBe(40);
+  });
+
+  test('more than the lot holds is refused unless rolled over', async () => {
+    const { id } = await stitchingLot();
+    const refused = await toPacking(id, { Fresh: 42 });
+    expect(refused.status).toBe(400);
+    expect(refused.body.message).toBe('Cannot send 42 dozen — only 40 dozen is left on this lot');
+
+    const noReason = await toPacking(id, { Fresh: 42 }, { qty_diff_action: 'rollover', qty_diff_reason: '' });
+    expect(noReason.status).toBe(400);
+    expect(noReason.body.message).toBe('A reason is required to roll over the excess');
+
+    const res = await toPacking(id, { Fresh: 42 }, { qty_diff_action: 'rollover', qty_diff_reason: 'extra pieces' });
+    expect(res.status).toBe(201);
+    expect(res.body.rolled_over).toBe(2);
+    expect(res.body.written_off).toBeNull();
+
+    const child = findLot((await api.listStage({ stage: 'Packing' })).body.rows, 'entry', res.body.id);
+    expect(child.received_dozens).toBe(42);
+    expect(child.rollover_reason).toBe('extra pieces');
+    // Nothing left, not a negative.
+    const lot = await stitchingRow(id);
+    expect(lot.balance).toBe(0);
+    expect(lot.status).toBe('Forwarded');
+    expect(lot.outgoing.find(c => c.id === res.body.id).rollover_reason).toBe('extra pieces');
+    // And the journey carries it.
+    const node = (await api.journey('entry', id)).body.nodes.find(n => n.src === 'entry' && n.id === res.body.id);
+    expect(node.rollover_reason).toBe('extra pieces');
+  });
+
+  test('Rollover needs an excess', async () => {
+    const { id } = await stitchingLot();
+    const res = await toPacking(id, { Fresh: 38 }, { qty_diff_action: 'rollover', qty_diff_reason: 'x' });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('Nothing to roll over — this challan does not send more than is left');
+  });
+
+  test('in metres out of Processing too', async () => {
+    const { receiptId } = await processingLot({ qty: 1000 });
+    const res = await api.forward({
+      parent_src: 'receipt', parent_id: receiptId, party_name: 'Dye',
+      sent_qty: 980, received_dozens: 400, qty_diff_action: 'write_off', qty_diff_reason: 'shrinkage',
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.written_off).toBe(20);
+    const lot = findLot((await api.listStage({ stage: 'Processing' })).body.rows, 'receipt', receiptId);
+    expect(lot.balance).toBe(0);
+    expect(lot.outgoing.find(c => c.is_write_off)).toMatchObject({ sent_qty: 20, write_off_reason: 'shrinkage' });
+  });
+
+  test('a rolled-over challan with several lines carries the reason on each', async () => {
+    const { receiptId } = await processingLot({ qty: 100 });
+    const res = await api.forward({
+      parent_src: 'receipt', parent_id: receiptId, party_name: 'Dye',
+      lines: [
+        { challan_type: 'Fresh', sent_qty: 60, received_dozens: 30 },
+        { challan_type: 'Second', sent_qty: 45, received_dozens: 20 },
+      ],
+      qty_diff_action: 'rollover', qty_diff_reason: 'remeasured at the mill',
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.rolled_over).toBe(5);
+    const rows = (await api.listStage({ stage: 'Stitching' })).body.rows;
+    for (const lineId of res.body.ids) {
+      expect(findLot(rows, 'entry', lineId).rollover_reason).toBe('remeasured at the mill');
+    }
+  });
+
+  test('a rolled-over challan still takes edits, and withdrawing it gives the lot back', async () => {
+    const { id } = await stitchingLot();
+    const res = await toPacking(id, { Fresh: 42 }, { qty_diff_action: 'rollover', qty_diff_reason: 'extra' });
+    expect(res.status).toBe(201);
+    // Its own 42 is what it may keep -- the clamped 0 plus what it sent.
+    const rate = await api.patchLot(res.body.id, { process_rate: 3 });
+    expect(rate.status).toBe(200);
+    const less = await api.patchLot(res.body.id, { grades: { Fresh: 41 } });
+    expect(less.status).toBe(200);
+    const more = await api.patchLot(res.body.id, { grades: { Fresh: 43 } });
+    expect(more.status).toBe(400);
+    // An edit never re-decides it: the boxes are ignored there.
+    expect((await api.patchLot(res.body.id, { qty_diff_action: 'rollover', qty_diff_reason: 'y', grades: { Fresh: 43 } })).status).toBe(400);
+
+    const withdrawn = await api.removeChallan(res.body.id, 'entered against the wrong lot');
+    expect(withdrawn.status).toBe(200);
+    expect((await stitchingRow(id)).balance).toBe(40);
   });
 });

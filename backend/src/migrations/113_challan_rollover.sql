@@ -1,0 +1,31 @@
+-- WRITE OFF AND ROLLOVER ON A CHALLAN (client, 2026-12-20).
+--
+-- A PO receipt has carried a Qty difference since 078: a delivery short of what
+-- the line still owed can be WRITTEN OFF (the rest is never coming), and one
+-- over it ROLLED OVER (the excess accepted). The client wants the same on the
+-- challans that move a lot onward on the Stitching page, measured against what
+-- is left on the lot rather than against a PO line.
+--
+-- WRITE OFF needs no column. A challan sending 98 dozen out of a lot holding 100
+-- writes the other 2 off in the same save as the very row the lot's own Write
+-- off has made since 074 (write_off_reason set, the quantity in sent_qty or
+-- sent_dozens), so balance, status and the history read it exactly as before
+-- and it can be withdrawn on its own. Every write-off on prod before this was
+-- precisely that -- a small shortage left on a lot, entered after its challan.
+--
+-- ROLLOVER is this column. Until now a challan could never send more than the
+-- lot held -- the server refused it. A stitcher who delivers 102 dozen out of a
+-- lot of 100 is now taken at his word when the box is ticked, and the reason is
+-- kept here, on the challan rows themselves: one column, no flag, the way
+-- write_off_reason marks a write-off. It sits on EVERY line of a rolled-over
+-- challan, because a challan's header is shared by its lines. Without the tick
+-- an over-send is refused as it always was, so a typo still cannot slip through.
+--
+-- A lot that has sent more than it held has nothing left, not a negative
+-- amount -- the balance is clamped at 0 in LOT_SELECT and in balanceOf, as a PO
+-- line's Pending is, and the status (Forwarded) never depended on the sign.
+--
+-- Decided once, when the challan is added. Additive only -- the code that
+-- writes this column goes out after this file is applied.
+
+ALTER TABLE stitching_entries ADD COLUMN rollover_reason TEXT;

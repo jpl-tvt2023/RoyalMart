@@ -320,7 +320,11 @@ const revertReasonError = (value) => {
 // `forwarded` is the sum of live children's sent_qty or sent_dozens to match --
 // what LEFT this lot, not what arrived at the next stage, since the shortfall
 // between the two is process loss and belongs to the child.
-const balanceOf = (receivedQty, forwarded) => Number(receivedQty || 0) - Number(forwarded || 0);
+// Never below zero: a challan that ROLLED OVER (migration 113) sent more than
+// the lot held, and the lot then has nothing left -- not a negative amount --
+// exactly as a PO line's Pending stops at 0. Status is unaffected (anything at
+// or below EPSILON is Forwarded). LOT_SELECT clamps the SQL figure the same way.
+const balanceOf = (receivedQty, forwarded) => Math.max(0, Number(receivedQty || 0) - Number(forwarded || 0));
 
 // Mirrors computeLineStatus in outboundPOs.controller.js in spirit: a small pure
 // function over quantities, never a user-supplied value.
@@ -411,6 +415,7 @@ const challanError = (value) => {
 // different things: one is material gone, the other is a row that should never
 // have existed.
 const WRITE_OFF_REASON_MAX = 300;
+const ROLLOVER_REASON_MAX = 300;
 
 const writeOffReasonError = (value) => {
   const text = String(value ?? '').trim();
@@ -419,6 +424,50 @@ const writeOffReasonError = (value) => {
     return `Reason can be at most ${WRITE_OFF_REASON_MAX} characters`;
   }
   return null;
+};
+
+// WRITE OFF and ROLLOVER on a challan (migration 113, client 2026-12-20) --
+// the PO receipt's Qty difference, measured against the lot instead of a PO
+// line. The difference is the challan's total sent less what is left on the lot,
+// in the lot's unit. Exactly one box is ever offered:
+//   write_off  sends LESS: the rest of the lot is never going anywhere, so it is
+//              written off in the same save -- the same row the lot's own Write
+//              off makes -- and the lot reads Forwarded.
+//   rollover   sends MORE: the excess is accepted rather than refused, and the
+//              reason is kept on the challan (rollover_reason). Without it, an
+//              over-send is refused as it always was.
+// Decided once, when the challan is added. Twin in frontend/src/utils/stitching.js, messages verbatim.
+const CHALLAN_DIFF_ACTIONS = ['write_off', 'rollover'];
+
+const rolloverReasonError = (value) => {
+  const text = String(value ?? '').trim();
+  if (!text) return 'A reason is required to roll over the excess';
+  if (text.length > ROLLOVER_REASON_MAX) {
+    return `Reason can be at most ${ROLLOVER_REASON_MAX} characters`;
+  }
+  return null;
+};
+
+// Which box a difference earns, or null when the challan sends what is left.
+const offeredChallanDiff = (diff) => {
+  const n = Number(diff);
+  if (diff == null || diff === '' || !Number.isFinite(n) || Math.abs(n) <= EPSILON) return null;
+  return n < 0 ? 'write_off' : 'rollover';
+};
+
+// The ticked box, judged against the difference it claims to explain, then its
+// reason. Null when nothing is ticked, or all is well.
+const challanDiffError = (action, diff, reason) => {
+  if (action == null || action === '') return null;
+  if (!CHALLAN_DIFF_ACTIONS.includes(action)) {
+    return `Qty difference action must be one of ${CHALLAN_DIFF_ACTIONS.join(', ')}`;
+  }
+  if (offeredChallanDiff(diff) !== action) {
+    return action === 'write_off'
+      ? 'Nothing to write off — this challan sends all that is left on the lot'
+      : 'Nothing to roll over — this challan does not send more than is left';
+  }
+  return action === 'write_off' ? writeOffReasonError(reason) : rolloverReasonError(reason);
 };
 
 // Quantities use the same 2dp rule but must be strictly positive -- sending or
@@ -496,6 +545,7 @@ module.exports = {
   DESTINATIONS, EXIT_STAGE, STOCK_STAGE, stageLabel, DOZEN_STAGES, stageRateUnit,
   PARTY_USE_STAGES, CHALLAN_TYPES, GRADED_STAGES, GRADE_COLUMNS, RATE_STAGES, CHECKER_STAGES,
   REVERT_REASON_MAX, WRITE_OFF_REASON_MAX, CHALLAN_MAX,
+  CHALLAN_DIFF_ACTIONS, ROLLOVER_REASON_MAX, rolloverReasonError, offeredChallanDiff, challanDiffError,
   DOZEN_UMS, METRE_UMS, PIECE_UMS, PIECES_PER_DOZEN, umKind, countsInDozens, derivedDozens,
   convertQty, receiptHasMetres, receiptStageBlockReason,
   isValidStage, isValidPartyUse, isValidChallanType, isGradedStage, isRateStage, isCheckerStage,
