@@ -580,9 +580,14 @@ async function stickerList(req, res, next) {
 // day (RATE_IN_FORCE), rupees per the article's own unit, times the pieces
 // (pack_size summed). An article with no rate yet keeps its packs and quantity
 // but has no value, and is counted in missing_rate so the page can say so.
+// NOTHING IS ROUNDED (client, 2026-12-22): a row's value is pieces x the full
+// rate, and the warehouse and grand totals add the exact row values -- only
+// the page shows paise. `exact` is not a rounding to paise: it keeps the 15
+// significant digits a double holds and drops the binary noise past them, so
+// 5 x 12.345 is 61.725, not 61.724999999999994.
 //
 // `days`: every finished count day, newest first -- the tab's day picker.
-const round2 = (n) => Math.round(n * 100) / 100;
+const exact = (n) => Number(n.toPrecision(15));
 
 async function stockValue(req, res, next) {
   try {
@@ -639,7 +644,7 @@ async function stockValue(req, res, next) {
         qty,
         rate,
         rate_date: r.rate_date ?? null,
-        value: rate == null ? null : round2(qty * rate),
+        value: rate == null ? null : exact(qty * rate),
       };
     });
 
@@ -658,7 +663,7 @@ async function stockValue(req, res, next) {
         missing.add(r.article_id);
         missingPacks += r.packs;
       } else {
-        w.value = round2(w.value + r.value);
+        w.value = exact(w.value + r.value);
       }
     }
     const warehouses = [...byWarehouse.values()];
@@ -688,7 +693,7 @@ async function stockValue(req, res, next) {
       warehouses,
       totals: {
         packs: warehouses.reduce((n, w) => n + w.packs, 0),
-        value: round2(warehouses.reduce((n, w) => n + w.value, 0)),
+        value: exact(warehouses.reduce((n, w) => n + w.value, 0)),
         missing_rate_articles: missing.size,
         missing_rate_packs: missingPacks,
         no_warehouse_packs: byWarehouse.get('none')?.packs || 0,

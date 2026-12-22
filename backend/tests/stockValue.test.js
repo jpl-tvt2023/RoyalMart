@@ -4,13 +4,18 @@ const request = require('supertest');
 const bcrypt = require('bcryptjs');
 const app = require('../app');
 const { db } = require('./helpers/db');
-const { RATE_DECIMALS, RATE_MAX } = require('../src/services/stockRates.service');
+const { RATE_MAX } = require('../src/services/stockRates.service');
 
 // Stock value in rupees (migration 109): the rate card, floors in warehouses,
 // and GET /api/stock/value. The rules under test:
-//   A rate is rupees per the article's own unit, uploaded by an Admin, every
-//   upload kept and dated -- the rate in force on day D is the newest dated on
-//   or before D. A same-day upload replaces that day's rate only.
+//   A rate is rupees per the article's own unit, set by an Admin, every
+//   change kept and dated -- the rate in force on day D is the newest dated on
+//   or before D. A same-day change replaces that day's rate only.
+//   A rate takes effect WHEN IT IS SAVED -- today, IST; a date sent with it is
+//   ignored, so nothing is backdated (2026-12-22). Its save time is its
+//   effective_at.
+//   A rate is kept exactly as typed, any decimals, and a value is pieces x the
+//   full rate, never rounded to paise (2026-12-22).
 //   A pack's warehouse is its floor's. Value = pieces x rate in force. A never
 //   scanned sticker is in no figure. No rate = packs counted, no value. A floor
 //   with no warehouse is its own group, never dropped.
@@ -37,7 +42,9 @@ const asStation = (r) => r.set('Authorization', `Bearer ${stationToken}`);
 
 const scan = (floorId, keys) => asStation(request(app).post('/api/station/counts/today/scans'))
   .send({ operator: OP, floor_id: floorId, keys: keys.map(String) });
+// `effective_date` is sent only to prove the server ignores it.
 const upload = (rows, effective_date, as = asAdmin) => as(request(app).post('/api/stock-rates/bulk')).send({ rows, effective_date });
+const putRate = (id, body) => asAdmin(request(app).put(`/api/stock-rates/${id}`)).send(body);
 const value = (query = {}, as = asAdmin) => as(request(app).get('/api/stock/value')).query(query);
 
 const insertId = async (sql, args) => Number((await db.execute({ sql, args })).rows[0].id);
@@ -156,76 +163,104 @@ describe('Stock rates — the rate card', () => {
     expect((await asStation(request(app).get('/api/stock-rates'))).status).toBe(401);
   });
 
-  test("yesterday's upload: rows match ignoring case and spacing, bad rows are skipped with a reason", async () => {
+  test("upload: today's, whatever date is sent; rows match ignoring case and spacing, bad rows are skipped with a reason", async () => {
+    // Yesterday's socks rate. Nothing in the API can backdate a rate any more,
+    // so it goes in by SQL, as a rate saved yesterday would have.
+    await db.execute({
+      sql: "INSERT INTO article_rates (article_id, rate, effective_date, created_at) VALUES (?, 200, ?, datetime('now', '-1 day'))",
+      args: [fx.socksId, fx.yesterday],
+    });
+
     const res = await upload([
-      { category: ' packaging ', item_name: fx.socksName.toUpperCase(), variant: '', unit_metric: 'DOZ', rate: '200' },
+      { category: ' packaging ', item_name: fx.socksName.toUpperCase(), variant: '', unit_metric: 'DOZ', rate: '240' },
       { category: 'Packaging', item_name: 'Not a real article', rate: 5 },
       { category: 'Packaging', item_name: fx.boxName, unit_metric: 'doz', rate: 2 },
       { category: 'Packaging', item_name: fx.boxName, rate: '-1' },
-      { category: 'Packaging', item_name: fx.boxName, rate: '1.2345' },
+      { category: 'Packaging', item_name: fx.boxName, rate: String(RATE_MAX + 1) },
       { category: 'Packaging', item_name: fx.noRateName, rate: '' },
       { category: 'Packaging', item_name: fx.socksName, rate: 210 },
     ], fx.yesterday);
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ inserted: 1, updated: 0, effective_date: fx.yesterday });
+    expect(res.body).toMatchObject({ inserted: 1, updated: 0, effective_date: fx.today });
     expect(res.body.skipped).toEqual([
       { row: 3, reason: 'Article not in the catalog' },
       { row: 4, reason: 'Unit is pcs in the catalog' },
       { row: 5, reason: 'Rate must be a number >= 0' },
-      { row: 6, reason: `Rate can have at most ${RATE_DECIMALS} decimal places` },
+      { row: 6, reason: `Rate cannot be more than ${RATE_MAX}` },
       { row: 7, reason: 'No rate' },
       { row: 8, reason: 'Same article as row 2' },
     ]);
     const { rows } = await db.execute(`SELECT description FROM audit_logs WHERE action_type = 'STOCK_RATES_UPLOAD' ORDER BY id DESC LIMIT 1`);
-    expect(rows[0].description).toBe(`Stock rates for ${fx.yesterday}: +1 new, ~0 replaced, !6 skipped`);
+    expect(rows[0].description).toBe(`Stock rates for ${fx.today}: +1 new, ~0 replaced, !6 skipped`);
   });
 
-  test("today's upload adds a new dated rate; a same-day re-upload replaces it and keeps yesterday's", async () => {
+  test("a same-day upload replaces today's rate and keeps yesterday's", async () => {
     const first = await upload([
-      { category: 'Packaging', item_name: fx.socksName, rate: 240 },
+      { category: 'Packaging', item_name: fx.socksName, rate: 245 },
       { category: 'Packaging', item_name: fx.boxName, unit_metric: 'pcs', rate: 2.5 },
     ]);
-    expect(first.body).toMatchObject({ inserted: 2, updated: 0, effective_date: fx.today, skipped: [] });
-    const again = await upload([{ category: 'Packaging', item_name: fx.socksName, rate: 250 }], fx.today);
-    expect(again.body).toMatchObject({ inserted: 0, updated: 1 });
+    expect(first.body).toMatchObject({ inserted: 1, updated: 1, effective_date: fx.today, skipped: [] });
+    const again = await upload([{ category: 'Packaging', item_name: fx.socksName, rate: 250 }]);
+    expect(again.body).toMatchObject({ inserted: 0, updated: 1, effective_date: fx.today });
 
     const hist = await asAdmin(request(app).get(`/api/stock-rates/${fx.socksId}/history`));
     expect(hist.status).toBe(200);
     expect(hist.body.rows.map((r) => [r.effective_date, r.rate])).toEqual([[fx.today, 250], [fx.yesterday, 200]]);
+    // Each took effect when it was saved, on its own day.
+    expect(hist.body.rows.every((r) => r.effective_at === r.set_at)).toBe(true);
   });
 
-  test('the list shows every stickered or rated article with the rate in force today', async () => {
+  test('the list shows every stickered or rated article with the rate in force today, and when it took effect', async () => {
     const res = await asAdmin(request(app).get('/api/stock-rates'));
     expect(res.status).toBe(200);
     const by = Object.fromEntries(res.body.rows.map((r) => [r.article_id, r]));
     expect(by[fx.socksId]).toMatchObject({ rate: 250, effective_date: fx.today, unit_metric: 'doz', stickered: true });
+    expect(by[fx.socksId].effective_at).toBe(by[fx.socksId].rate_set_at);
+    expect(by[fx.socksId].effective_at).toEqual(expect.any(String));
     expect(by[fx.boxId]).toMatchObject({ rate: 2.5, effective_date: fx.today });
-    expect(by[fx.noRateId]).toMatchObject({ rate: null, effective_date: null, stickered: true });
+    expect(by[fx.noRateId]).toMatchObject({ rate: null, effective_date: null, effective_at: null, stickered: true });
   });
 
-  test('dates: never in the future, always a real date', async () => {
-    const future = await upload([{ category: 'Packaging', item_name: fx.boxName, rate: 3 }], fx.tomorrow);
-    expect(future.status).toBe(400);
-    expect(future.body.message).toBe('Effective date cannot be in the future');
-    const bad = await upload([{ category: 'Packaging', item_name: fx.boxName, rate: 3 }], '16-12-2026');
-    expect(bad.body.message).toBe('Effective date must be a valid date (YYYY-MM-DD)');
-    expect((await upload([], fx.today)).status).toBe(400);
+  test('a date sent with a rate is ignored -- tomorrow, yesterday or garbage, it is today', async () => {
+    for (const d of [fx.tomorrow, fx.yesterday, '16-12-2026']) {
+      const res = await upload([{ category: 'Packaging', item_name: fx.socksName, rate: 250 }], d);
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ inserted: 0, updated: 1, effective_date: fx.today });
+    }
+    expect((await upload([])).status).toBe(400);
   });
 
-  test('one rate by hand: validated with the mirrored messages, audited with the old value', async () => {
-    const put = (id, body) => asAdmin(request(app).put(`/api/stock-rates/${id}`)).send(body);
-    expect((await put(fx.boxId, {})).body.message).toBe('Rate is required');
-    expect((await put(fx.boxId, { rate: 'abc' })).body.message).toBe('Rate must be a number >= 0');
-    expect((await put(fx.boxId, { rate: RATE_MAX + 1 })).body.message).toBe(`Rate cannot be more than ${RATE_MAX}`);
-    expect((await put(999999, { rate: 1 })).status).toBe(404);
+  test('an older rate backdated by hand has no effective_at -- only its day is known', async () => {
+    const twoDaysAgo = await sqlDate("date('now', '+5 hours', '+30 minutes', '-2 days')");
+    await db.execute({
+      sql: 'INSERT INTO article_rates (article_id, rate, effective_date) VALUES (?, 1, ?)', args: [fx.noRateId, twoDaysAgo],
+    });
+    const hist = await asAdmin(request(app).get(`/api/stock-rates/${fx.noRateId}/history`));
+    expect(hist.body.rows).toEqual([expect.objectContaining({ effective_date: twoDaysAgo, effective_at: null, rate: 1 })]);
+    await db.execute({ sql: 'DELETE FROM article_rates WHERE article_id = ?', args: [fx.noRateId] });
+  });
 
-    const ok = await put(fx.boxId, { rate: '2.75' });
+  test('one rate by hand: today, any decimals, validated with the mirrored messages, audited with the old value', async () => {
+    expect((await putRate(fx.boxId, {})).body.message).toBe('Rate is required');
+    expect((await putRate(fx.boxId, { rate: 'abc' })).body.message).toBe('Rate must be a number >= 0');
+    expect((await putRate(fx.boxId, { rate: RATE_MAX + 1 })).body.message).toBe(`Rate cannot be more than ${RATE_MAX}`);
+    expect((await putRate(999999, { rate: 1 })).status).toBe(404);
+
+    const ok = await putRate(fx.boxId, { rate: '2.75', effective_date: fx.yesterday });
     expect(ok.status).toBe(200);
     expect(ok.body).toMatchObject({ article_id: fx.boxId, rate: 2.75, effective_date: fx.today });
     const { rows } = await db.execute(`SELECT changes FROM audit_logs WHERE action_type = 'STOCK_RATE_UPDATE' ORDER BY id DESC LIMIT 1`);
     expect(JSON.parse(rows[0].changes)).toEqual([{ field: 'rate', old: 2.5, new: 2.75 }]);
+
+    // No decimal limit: kept exactly as typed.
+    const fine = await putRate(fx.boxId, { rate: '0.0825' });
+    expect(fine.status).toBe(200);
+    expect(fine.body.rate).toBe(0.0825);
+    const listed = (await asAdmin(request(app).get('/api/stock-rates'))).body.rows.find((r) => r.article_id === fx.boxId);
+    expect(listed.rate).toBe(0.0825);
+
     // Back to 2.5 for the value tests below.
-    expect((await put(fx.boxId, { rate: 2.5 })).status).toBe(200);
+    expect((await putRate(fx.boxId, { rate: 2.5 })).status).toBe(200);
   });
 
   test('an article with rates cannot be deleted from the catalog', async () => {
@@ -406,5 +441,21 @@ describe('Stock value', () => {
     // Current stock is a page of its own: not given, not reached.
     expect((await asViewer(request(app).get('/api/stock/summary'))).status).toBe(403);
     expect((await asViewer(request(app).get('/api/stock-rates'))).status).toBe(403);
+  });
+
+  test('exact maths: a value is pieces x the full rate, and totals add the exact values -- never rounded to paise', async () => {
+    // Live now: socks 0 and 1 in Swastik (10 dozen), boxes 0 and 1 in Panchal
+    // (200 pcs, at 2.5). Socks go to 12.3456 a dozen today.
+    expect((await putRate(fx.socksId, { rate: '12.3456' })).status).toBe(200);
+    const res = await value();
+    expect(res.status).toBe(200);
+    // 10 x 12.3456 = 123.456 -- rounded to paise it would be 123.46.
+    expect(valueRow(res.body, fx.swastik, fx.socksId)).toMatchObject({ qty: 10, rate: 12.3456, value: 123.456 });
+    expect(valueRow(res.body, fx.panchal, fx.boxId)).toMatchObject({ qty: 200, rate: 2.5, value: 500 });
+    expect(warehouseOf(res.body, fx.swastik).value).toBe(123.456);
+    expect(res.body.totals.value).toBe(623.456);
+    // Yesterday keeps yesterday's rate.
+    const past = await value({ date: fx.yesterday });
+    expect(valueRow(past.body, fx.swastik, fx.socksId)).toMatchObject({ rate: 200, value: 2000 });
   });
 });
