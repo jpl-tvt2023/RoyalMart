@@ -137,10 +137,8 @@ export default function JourneyModal({ src, id, onClose }) {
                         <span className={`font-medium text-[#003049] truncate ${n.deleted ? 'line-through' : ''}`}>
                           {n.party_name}
                         </span>
-                        {n.incoming_prefix || n.incoming_no ? (
-                          <span className="font-mono text-[11px] text-gray-400">
-                            {n.incoming_prefix || ''}{n.incoming_no || ''}
-                          </span>
+                        {n.incoming_label ? (
+                          <span className="font-mono text-[11px] text-gray-400">{n.incoming_label}</span>
                         ) : null}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">

@@ -6,6 +6,17 @@ function normPrefix(v) {
   return v == null ? '' : String(v).trim();
 }
 
+// A prefix and a party's Inc No code print in the same place -- PNL / VM-41 --
+// so one may never be the other (115). Twin of the check in
+// stitchingParties.controller.js#incCodeCheck.
+async function partyCodeClash(prefix) {
+  const { rows } = await db.execute({
+    sql: 'SELECT name FROM stitching_parties WHERE inc_code = ? COLLATE NOCASE',
+    args: [prefix],
+  });
+  return rows.length ? `${prefix} is ${rows[0].name}'s Inc No code — pick another prefix` : null;
+}
+
 // A Warehouse prefix belongs to exactly one warehouse, and no other stage's does
 // (the CHECK in migration 096). The prefix is how a lot knows which warehouse it
 // is in, so a Warehouse prefix without one would number goods into nowhere.
@@ -58,6 +69,8 @@ async function create(req, res, next) {
   try {
     const prefix = normPrefix(req.body?.prefix);
     if (!prefix) return res.status(400).json({ message: 'Prefix is required' });
+    const clash = await partyCodeClash(prefix);
+    if (clash) return res.status(400).json({ message: clash });
     const stage = normPrefix(req.body?.stage);
     if (!isValidStage(stage)) {
       return res.status(400).json({ message: `Stage must be one of ${STAGES.join(', ')}` });
@@ -102,6 +115,10 @@ async function update(req, res, next) {
     if (has('prefix')) {
       const p = normPrefix(req.body.prefix);
       if (!p) return res.status(400).json({ message: 'Prefix cannot be empty' });
+      if (p.toLowerCase() !== String(current.prefix).toLowerCase()) {
+        const clash = await partyCodeClash(p);
+        if (clash) return res.status(400).json({ message: clash });
+      }
       nextPrefix = p;
     }
 

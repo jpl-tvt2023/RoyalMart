@@ -9,8 +9,10 @@ const {
   moneyError, qtyError, EPSILON, isValidStage, STAGES, countsDozens, DOZEN_STAGES,
   STOCK_STAGE, EXIT_STAGE, CHALLAN_TYPES, GRADE_COLUMNS, isGradedStage, isCheckerStage,
   umKind, countsInDozens, derivedDozens, convertQty, receiptHasMetres, receiptStageBlockReason,
+  isRateStage, holderCodeSql, incomingLabelSql,
 } = require('../services/stitching.service');
 const { userHasRole } = require('../services/userRoles.service');
+const { MSG: PARTY_MSG, pickedPartyError } = require('../services/stageParty.service');
 
 const VALID_STATUSES = ['Open', 'Partially Received', 'Closed'];
 
@@ -28,8 +30,10 @@ const FILTERABLE_STATUSES = [...VALID_STATUSES, 'Deleted'];
 const NONE_SELECTED = '__none_selected__';
 
 // Incoming No is the gate register's NUMBER, digits only (the user,
-// 2026-12-19). The code that prints before it (PNL, PRC...) comes from the
-// stage and is never typed. Free text let one gate entry be keyed several ways
+// 2026-12-19). The code that prints before it is never typed: it is the Stage
+// Party's Inc No code at Processing, Stitching or Packing (VM-41 is Vicky
+// Mhatre's 41st lot, 115), the warehouse's prefix at a warehouse (PNL-387) --
+// see holderCodeSql in stitching.service.js. Free text let one gate entry be keyed several ways
 // (349, PNL349, 349 (MKC-12)), and RAMS, which lists a delivery's lines by it,
 // then saw several deliveries. An older value that isn't a number stays as it
 // is and raises non_numeric_incoming_no until someone corrects it; any save
@@ -494,6 +498,42 @@ function receiptStageError(body, { requireAll, line, kind }) {
   return null;
 }
 
+// THE STAGE PARTY, checked straight after the stage (115): who holds the goods
+// at Processing, Stitching or Packing, and so whose book the Incoming No is in
+// -- the code printed before it is that party's Inc No code. Required there on
+// a new receipt, and on an edit that moves the receipt into such a stage; an
+// edit that restates the party it already has keeps it unchecked, so a party
+// retired or re-tagged since does not block an unrelated correction. Anywhere
+// else a receipt takes none. A new party is refused once challans have gone
+// out of the lot: the sender model keeps every challan's party one value with
+// the lot's, and the Stitching page's Stage Party cell is what moves both.
+// Twin of the Stage Party check in receiptFieldError on the client.
+//
+// Returns { error } or { name } -- the party to store, its master spelling, or
+// undefined when the edit leaves the stored one as it is.
+async function receiptPartyCheck(body, { requireAll, line, receipt = null }) {
+  const present = (k) => Object.prototype.hasOwnProperty.call(body || {}, k);
+  const stage = present('incoming_stage') ? nonBlank(body.incoming_stage) : (receipt?.incoming_stage ?? null);
+  const sent = present('stage_party_name');
+  const name = sent ? nonBlank(body.stage_party_name) : null;
+  if (!isStitchingLine(line) || !isRateStage(stage)) {
+    if (name) return { error: PARTY_MSG.onlyAt };
+    return {};
+  }
+  const stageMoved = !!receipt && (stage || null) !== (receipt.incoming_stage || null);
+  if (!sent) return requireAll || stageMoved ? { error: PARTY_MSG.required } : {};
+  const kept = receipt && !stageMoved && name
+    && String(receipt.stage_party_name ?? '').toLowerCase() === name.toLowerCase();
+  if (kept) return {};
+  const [canonical, error] = await pickedPartyError(name, stage);
+  if (error) return { error };
+  if (receipt && !stageMoved) {
+    const { challans } = await forwardedFromReceipt(receipt.id);
+    if (challans > 0) return { error: PARTY_MSG.locked };
+  }
+  return { name: canonical };
+}
+
 // Whether a receipt is checked over by a Warehouse POC, as it is received.
 //
 // Goods that never reach the Stitching page -- packaging, barcodes, anything
@@ -808,17 +848,20 @@ async function forwardedFromReceipt(receiptId, client) {
   const executor = client || db;
   const { rows } = await executor.execute({
     sql: `SELECT COALESCE(SUM(sent_qty), 0) AS sent, COALESCE(SUM(sent_dozens), 0) AS sent_dozens,
-                 COUNT(*) AS n
+                 COUNT(*) AS n,
+                 COALESCE(SUM(CASE WHEN write_off_reason IS NULL THEN 1 ELSE 0 END), 0) AS challans
           FROM stitching_entries
           WHERE parent_receipt_id = ? AND deleted_at IS NULL`,
     args: [receiptId],
   });
   // Metres out of a receipt at Processing, dozens out of one bought in at a
   // stage that already counts dozens -- whichever applies, the other is 0.
+  // `challans` leaves out write-offs, which carry no sender to keep in step.
   return {
     sent: Number(rows[0]?.sent) || 0,
     sentDozens: Number(rows[0]?.sent_dozens) || 0,
     count: Number(rows[0]?.n) || 0,
+    challans: Number(rows[0]?.challans) || 0,
   };
 }
 
@@ -884,6 +927,14 @@ async function fetchLines(poIds, { withReceipts = false, includeDeleted = false,
                    -- A receipt booked straight into Third Party has no prefix,
                    -- and its stage is held on the receipt itself (091).
                    sp.prefix AS incoming_prefix, COALESCE(sp.stage, r.direct_stage) AS incoming_stage,
+                   -- The Incoming No as every screen prints it (115): the Stage
+                   -- Party's code or the warehouse's prefix, then the number.
+                   ${incomingLabelSql(holderCodeSql('COALESCE(sp.stage, r.direct_stage)', 'sp.prefix', 'hp.inc_code'), 'r.incoming_no')} AS incoming_label,
+                   -- Live challans out of the lot. Its Stage Party moves with
+                   -- them, so the receipt form leaves it to the Stitching page.
+                   (SELECT COUNT(*) FROM stitching_entries se
+                     WHERE se.parent_receipt_id = r.id AND se.deleted_at IS NULL
+                       AND se.write_off_reason IS NULL) AS challans_out,
                    -- Which warehouse. A stitching receipt at the Warehouse stage
                    -- reads it off its prefix, never stored on the lot (096). One
                    -- for goods off the Stitching page holds its own (107). Only
@@ -911,6 +962,7 @@ async function fetchLines(poIds, { withReceipts = false, includeDeleted = false,
             LEFT JOIN users kb ON kb.id = r.checked_by
             LEFT JOIN stitching_prefixes sp ON sp.id = r.incoming_prefix_id
             LEFT JOIN warehouses w ON w.id = COALESCE(sp.warehouse_id, r.warehouse_id)
+            LEFT JOIN stitching_parties hp ON hp.name = r.stage_party_name COLLATE NOCASE
             WHERE r.line_id IN (${rPlaceholders}) ${receiptDeletedClause}
             ORDER BY r.line_id, r.created_at, r.id`,
       args: lineIds,
@@ -1564,6 +1616,10 @@ async function createReceipt(req, res, next) {
     // reshapes to it.
     const stageError = receiptStageError(req.body, { requireAll: true, line, kind });
     if (stageError) return res.status(400).json({ message: stageError });
+    // Then who holds the goods there, the party whose book the number is in.
+    const partyCheck = await receiptPartyCheck(req.body, { requireAll: true, line });
+    if (partyCheck.error) return res.status(400).json({ message: partyCheck.error });
+    const stageParty = partyCheck.name ?? null;
 
     const receivedQty = Number(req.body?.received_qty);
     if (!Number.isFinite(receivedQty) || receivedQty <= 0) {
@@ -1675,14 +1731,14 @@ async function createReceipt(req, res, next) {
         sql: `INSERT INTO outbound_po_line_receipts (line_id, received_qty, received_rate, bill_no, checked_by, incoming_no,
                 process_rate, incoming_prefix_id, warehouse_id, direct_stage, outbound_bill_no,
                 unit_metric, line_qty, qty_in_metres, received_dozens,
-                fresh_dozens, second_dozens, third_dozens, note,
+                fresh_dozens, second_dozens, third_dozens, note, stage_party_name,
                 qty_diff_action, qty_diff_reason, closed_at, closed_by, created_by, updated_by)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                       ${closesOnSave ? "datetime('now')" : 'NULL'}, ?, ?, ?) RETURNING id`,
         args: [lineId, receivedQty, receivedRate, billNo, checkedBy, incomingNo,
           processRate, prefixId, ownWarehouseId, directStage, outboundBillNo,
           unitMetric, lineQty, qtyInMetres, receivedDozens,
-          grades.fresh_dozens, grades.second_dozens, grades.third_dozens, note,
+          grades.fresh_dozens, grades.second_dozens, grades.third_dozens, note, stageParty,
           diffAction, diffReason, closesOnSave ? req.user.id : null, req.user.id, req.user.id],
       });
 
@@ -1770,6 +1826,8 @@ async function updateReceipt(req, res, next) {
 
     const stageError = receiptStageError(req.body, { requireAll: false, line: receipt, kind });
     if (stageError) return res.status(400).json({ message: stageError });
+    const partyCheck = await receiptPartyCheck(req.body, { requireAll: false, line: receipt, receipt });
+    if (partyCheck.error) return res.status(400).json({ message: partyCheck.error });
 
     let nextQty = receipt.received_qty;
     if (has('received_qty')) {
@@ -1922,10 +1980,12 @@ async function updateReceipt(req, res, next) {
     if (has('note')) nextNote = req.body.note != null ? (String(req.body.note).trim() || null) : null;
 
     // The lot's Stage Party and Rate belong to the stage it sits at, so a receipt
-    // moved to another stage starts without them. Only reachable while nothing
-    // has been sent out of it -- the stage guard below refuses the move
-    // otherwise -- so no challan is left disagreeing with its lot.
-    const nextStageParty = stageMoved ? null : receipt.stage_party_name;
+    // moved to another stage starts without them -- or with the party the edit
+    // names, which a move into Processing, Stitching or Packing must (115). Only
+    // reachable while nothing has been sent out of it -- the stage guard below
+    // refuses the move otherwise -- so no challan is left disagreeing with its lot.
+    const nextStageParty = partyCheck.name !== undefined ? partyCheck.name
+      : stageMoved ? null : receipt.stage_party_name;
     const nextStageRate = stageMoved ? null : receipt.stage_rate;
 
     const pairError = incomingPairError(nextIncomingNo, nextPrefixId);

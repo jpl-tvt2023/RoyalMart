@@ -1,6 +1,7 @@
 const request = require('supertest');
 const app = require('../app');
 const { db } = require('./helpers/db');
+const { stageHolder } = require('./helpers/stageParty');
 
 let token;
 let uidCounter = 0;
@@ -361,7 +362,7 @@ describe('Goes through Stitching', () => {
     const lineId = detail.body.lines[0].id;
     const receipt = await authed(request(app).post(`/api/outbound-pos/${po.body.id}/lines/${lineId}/receipts`)).send({
       received_qty: 10, received_rate: 10, bill_no: `B-${uid()}`,
-      incoming_no: gateNo(), incoming_stage: 'Stitching',
+      incoming_no: gateNo(), incoming_stage: 'Stitching', stage_party_name: (await stageHolder()).name,
     });
     expect(receipt.status).toBe(201);
     return created.body;

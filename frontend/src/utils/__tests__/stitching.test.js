@@ -5,6 +5,7 @@ import {
   stageLabel, destinationOptions, warehouseTabKey, warehouseIdOfTab, warehouseIncLabel,
   DOZEN_STAGES, countsDozens, balanceUnitFor, stageRateUnit, stageRateSuffix, stageRateLabel, metresPerDozen,
   carriedIncomingNo, soleActivePrefix,
+  INC_CODE_MIN, INC_CODE_MAX, incCodeError, noIncCodeMessage, incomingLabel,
   challanError, revertReasonError, CHALLAN_MAX, REVERT_REASON_MAX, fmtQty,
   writeOffReasonError, WRITE_OFF_REASON_MAX, STATUSES, OPEN_STATUSES, statusesFor,
   GRADED_STAGES, isGradedStage, GRADE_COLUMNS, gradesOf, RATE_STAGES, isRateStage,
@@ -388,5 +389,31 @@ describe('what a UM means', () => {
     expect(convertQty(3075, 'mtr', 'meters')).toBe(3075);
     expect(convertQty('', 'pcs', 'doz')).toBeNull();
     expect(convertQty(10, '', 'doz')).toBeNull();
+  });
+});
+
+// 115: a party's Inc No code and the label a receipt's number prints as. Twins
+// of incCodeError / noIncCodeMessage / incomingLabelSql in the backend's
+// stitching.service.js -- the same values the backend suite asserts.
+describe('Inc No code and the Incoming No label (115)', () => {
+  test('a code is 2 to 5 letters, optional', () => {
+    expect([INC_CODE_MIN, INC_CODE_MAX]).toEqual([2, 5]);
+    for (const ok of ['', null, 'VM', 'mkc', 'SVSXY']) expect(incCodeError(ok)).toBeNull();
+    for (const bad of ['A', 'ABCDEF', 'V1', 'V-M']) {
+      expect(incCodeError(bad)).toBe('Inc No code must be 2 to 5 letters (A–Z)');
+    }
+  });
+
+  test('a party with no code says where to set one', () => {
+    expect(noIncCodeMessage('Alok Dying'))
+      .toBe('Alok Dying has no Inc No code — set one in Admin → Purchase Config → Stitching Parties');
+  });
+
+  test('the label is code-number, and an old non-numeric number prints as typed', () => {
+    expect(incomingLabel('VM', '41')).toBe('VM-41');
+    expect(incomingLabel('VM', ' 41 ')).toBe('VM-41');
+    expect(incomingLabel(null, '41')).toBe('41');
+    expect(incomingLabel('MKC', '151 (MKC-12)')).toBe('151 (MKC-12)');
+    expect(incomingLabel('VM', '')).toBeNull();
   });
 });

@@ -1,7 +1,9 @@
 const db = require('../config/db');
 const { logAction } = require('../services/auditLog.service');
 const files = require('../services/billFiles.service');
-const { STAGES, stageLabel } = require('../services/stitching.service');
+const {
+  STAGES, stageLabel, holderCodeSql, incomingLabelSql, lotIncomingLabelSql,
+} = require('../services/stitching.service');
 
 const { fail } = files;
 
@@ -39,6 +41,19 @@ function idOf(value, what = 'id') {
   return n;
 }
 
+// The Incoming No as the Stitching page prints it (115): VM-41 on a receipt,
+// PNL / VM-41 on a lot further down -- see holderCodeSql in stitching.service.js.
+const RECEIPT_CODE_SQL = holderCodeSql('COALESCE(sp.stage, r.direct_stage)', 'sp.prefix', 'hp.inc_code');
+const ORIGIN_CODE_SQL = holderCodeSql('COALESCE(osp.stage, orr.direct_stage)', 'osp.prefix', 'ohp.inc_code');
+const RECEIPT_LABEL_SQL = incomingLabelSql(RECEIPT_CODE_SQL, 'r.incoming_no');
+const ENTRY_LABEL_SQL = lotIncomingLabelSql({
+  src: "'entry'",
+  stage: 'e.stage',
+  holderCode: holderCodeSql('e.stage', 'sp.prefix', 'hp.inc_code'),
+  originCode: ORIGIN_CODE_SQL,
+  originLabel: incomingLabelSql(ORIGIN_CODE_SQL, 'orr.incoming_no'),
+});
+
 // Every lot -- receipts and challan lines -- with its PO, the stage it arrived
 // at and what a label needs. A challan's PO is its origin receipt's.
 // parent_key is the lot a challan line left, as "receipt:<id>" or
@@ -49,7 +64,7 @@ const LOTS = `
   SELECT 'receipt' AS src, r.id AS id, l.po_id AS po_id, NULL AS parent_key,
          COALESCE(sp.stage, r.direct_stage) AS stage, w.name AS warehouse_name,
          NULL AS challan_no, NULL AS challan_line_no, NULL AS party_name,
-         COALESCE(sp.prefix, '') || COALESCE(r.incoming_no, '') AS incoming, r.bill_no AS bill_no,
+         ${RECEIPT_LABEL_SQL} AS incoming, r.bill_no AS bill_no,
          l.item_name AS item_name, l.variant AS variant, r.created_at AS created_at,
          CASE WHEN r.deleted_at IS NOT NULL OR l.deleted_at IS NOT NULL OR p.status = 'Deleted' THEN 'deleted' END AS gone
     FROM outbound_po_line_receipts r
@@ -57,13 +72,14 @@ const LOTS = `
     JOIN outbound_pos p ON p.id = l.po_id
     LEFT JOIN stitching_prefixes sp ON sp.id = r.incoming_prefix_id
     LEFT JOIN warehouses w ON w.id = COALESCE(sp.warehouse_id, r.warehouse_id)
+    LEFT JOIN stitching_parties hp ON hp.name = r.stage_party_name COLLATE NOCASE
   UNION ALL
   SELECT 'entry', e.id, l.po_id,
          CASE WHEN e.parent_receipt_id IS NOT NULL THEN 'receipt:' || e.parent_receipt_id
               ELSE 'entry:' || e.parent_entry_id END,
          e.stage, w.name,
          e.challan_no, e.challan_line_no, e.party_name,
-         COALESCE(sp.prefix, '') || COALESCE(e.incoming_no, ''), NULL,
+         ${ENTRY_LABEL_SQL}, NULL,
          l.item_name, l.variant, e.created_at,
          CASE WHEN e.deleted_at IS NOT NULL OR p.status = 'Deleted' THEN 'deleted'
               WHEN e.write_off_reason IS NOT NULL THEN 'write-off' END
@@ -72,7 +88,10 @@ const LOTS = `
     JOIN outbound_po_lines l ON l.id = orr.line_id
     JOIN outbound_pos p ON p.id = l.po_id
     LEFT JOIN stitching_prefixes sp ON sp.id = e.incoming_prefix_id
-    LEFT JOIN warehouses w ON w.id = sp.warehouse_id`;
+    LEFT JOIN warehouses w ON w.id = sp.warehouse_id
+    LEFT JOIN stitching_parties hp ON hp.name = e.stage_party_name COLLATE NOCASE
+    LEFT JOIN stitching_prefixes osp ON osp.id = orr.incoming_prefix_id
+    LEFT JOIN stitching_parties ohp ON ohp.name = orr.stage_party_name COLLATE NOCASE`;
 
 const article = (r) => `${r.item_name || ''}${r.variant ? ` — ${r.variant}` : ''}`;
 

@@ -408,5 +408,36 @@ export const fmtQty = (value, unit) => {
   return unit ? `${n} ${unit}` : n;
 };
 
-export const fullIncomingNo = (row) =>
-  `${row.incoming_prefix || ''}${row.incoming_no || ''}` || null;
+// THE INCOMING NO (115, the user 2026-12-23). Each job-work party numbers what
+// arrives in its own book, so a number is printed with the code of the party
+// holding the goods -- VM-41 is Vicky Mhatre's 41st lot -- or a warehouse's
+// prefix at a warehouse (PNL-387). The server builds every label a screen shows
+// (incoming_label, holderCodeSql in stitching.service.js); what lives here is
+// the party master's code rule and the receipt form's live preview.
+//
+// Twins of INC_CODE_MIN / INC_CODE_MAX / INC_CODE_RE / incCodeError /
+// noIncCodeMessage in backend/src/services/stitching.service.js -- keep the
+// messages verbatim.
+export const INC_CODE_MIN = 2;
+export const INC_CODE_MAX = 5;
+export const INC_CODE_RE = /^[A-Za-z]{2,5}$/;
+
+export const incCodeError = (value) => {
+  const s = String(value ?? '').trim();
+  if (!s) return null;
+  if (!INC_CODE_RE.test(s)) return `Inc No code must be ${INC_CODE_MIN} to ${INC_CODE_MAX} letters (A–Z)`;
+  return null;
+};
+
+export const noIncCodeMessage = (name) =>
+  `${name} has no Inc No code — set one in Admin → Purchase Config → Stitching Parties`;
+
+// "<code>-<number>", the way the server prints a receipt's number
+// (incomingLabelSql). A number with a non-digit in it prints as typed.
+export const incomingLabel = (code, no) => {
+  const n = String(no ?? '').trim();
+  if (!n) return null;
+  const c = String(code ?? '').trim();
+  if (!c || /\D/.test(n)) return n;
+  return `${c}-${n}`;
+};

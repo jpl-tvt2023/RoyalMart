@@ -2,6 +2,7 @@ const request = require('supertest');
 const bcrypt = require('bcryptjs');
 const app = require('../app');
 const { db } = require('./helpers/db');
+const { stageHolder } = require('./helpers/stageParty');
 const {
   STOCK_STATUS, MIN_STOCK_MAX, MIN_STOCK_DECIMALS,
   stockStatusOf, minStockError, toPieces, rawLinkError,
@@ -610,6 +611,7 @@ describe('In Transit: stitching, and Purchase Orders', () => {
     const receipt = await asAdmin(request(app).post(`/api/outbound-pos/${po.body.id}/lines/${line.id}/receipts`)).send({
       received_qty: 7, received_rate: 40, bill_no: `SSB-${uid()}`, checked_by: adminId,
       qty_in_metres: 100, incoming_no: uid(), incoming_stage: 'Processing',
+      stage_party_name: (await stageHolder()).name,
     });
     expect({ status: receipt.status, message: receipt.body.message }).toEqual({ status: 201, message: undefined });
 

@@ -497,6 +497,77 @@ const partyShort = (name, shortName) => {
   return words.map(w => w[0]).join('').toUpperCase();
 };
 
+// THE INCOMING NO A LOT IS KNOWN BY (115, the user 2026-12-23).
+//
+// Everyone who takes goods in keeps his own book: each job-work party numbers
+// what arrives in its own series (MKC-29 at Mahakali creation, SVS-29 at
+// Siddhivinayak -- two different lots), and each warehouse in its gate register
+// (Panchal's 387). So the number alone is not the lot: the code of the book it
+// is in comes with it. Staff type only the digits. The code is read off the
+// holder at read time, never stored:
+//   - at a warehouse, the warehouse's own prefix (PNL, SKW),
+//   - at Processing, Stitching or Packing, the Stage Party's Inc No code --
+//     falling back to the stage prefix (STC) while the lot has no party, or a
+//     party with no code, so a number never prints bare,
+//   - at Third Party, none: nothing arrives there to number.
+//
+// The number typed on the ORIGIN receipt is the OG. A lot further down the
+// chain shows the code of whoever holds it now ahead of that OG -- SVS-26 at
+// Siddhivinayak, VM / SVS-26 once Vicky Mhatre packs it, PNL / SVS-26 at
+// Panchal -- so Vicky's own 26th lot (VM-26) never reads the same as
+// Siddhivinayak's 26th in her hands, and one search for SVS-26 finds the chain.
+//
+// SQL only, server-side: the page filters and sorts on the label before paging,
+// and every screen shows the label the server sends. Arguments are SQL
+// expressions.
+const INC_CODE_MIN = 2;
+const INC_CODE_MAX = 5;
+const INC_CODE_RE = /^[A-Za-z]{2,5}$/;
+const LABEL_SEPARATOR = ' / ';
+
+// The code of whoever holds a lot at `stage`. Stage names are this module's own
+// constants, never user input, so they are inlined.
+const holderCodeSql = (stage, prefix, partyCode) => `(CASE
+    WHEN ${stage} = '${EXIT_STAGE}' THEN NULL
+    WHEN ${stage} = '${STOCK_STAGE}' THEN ${prefix}
+    ELSE COALESCE(NULLIF(TRIM(${partyCode}), ''), ${prefix}) END)`;
+
+// "<code>-<number>". A number typed before 2026-12-19 that is not one
+// (151 (MKC-12)) prints exactly as typed: it may hold a code already, and adding
+// another would only garble it. GLOB '*[^0-9]*' is "holds a non-digit".
+const incomingLabelSql = (code, no) => `(CASE
+    WHEN ${no} IS NULL OR TRIM(${no}) = '' THEN NULL
+    WHEN TRIM(${no}) GLOB '*[^0-9]*' OR ${code} IS NULL OR TRIM(${code}) = '' THEN TRIM(${no})
+    ELSE ${code} || '-' || TRIM(${no}) END)`;
+
+// A lot's own label from the three LOTS_CTE carries: an origin lot IS the OG, a
+// lot further down shows its holder's code ahead of the OG -- or just the OG
+// while the goods are still with the party whose book it is in.
+const lotIncomingLabelSql = ({ src, stage, holderCode, originCode, originLabel }) => `(CASE
+    WHEN ${src} = 'receipt' THEN ${originLabel}
+    WHEN ${stage} = '${EXIT_STAGE}' OR ${originLabel} IS NULL THEN NULL
+    WHEN ${holderCode} IS NULL OR ${holderCode} = ${originCode} COLLATE NOCASE THEN ${originLabel}
+    ELSE ${holderCode} || '${LABEL_SEPARATOR}' || ${originLabel} END)`;
+
+// A party's Inc No code: optional on the master, 2 to 5 letters, stored in
+// capitals. Twin of incCodeError in frontend/src/utils/stitching.js -- keep the
+// messages verbatim.
+const normIncCode = (value) => {
+  const s = String(value ?? '').trim();
+  return s ? s.toUpperCase() : null;
+};
+const incCodeError = (value) => {
+  const s = String(value ?? '').trim();
+  if (!s) return null;
+  if (!INC_CODE_RE.test(s)) return `Inc No code must be ${INC_CODE_MIN} to ${INC_CODE_MAX} letters (A–Z)`;
+  return null;
+};
+
+// The receipt's number is the OG, so the party it is booked under must have a
+// code to print it with. Twin in frontend/src/utils/stitching.js, verbatim.
+const noIncCodeMessage = (name) =>
+  `${name} has no Inc No code — set one in Admin → Purchase Config → Stitching Parties`;
+
 // "<Stage> - <party short>" -- how a party picked on a challan is shown under the
 // PO party it all started with. The stage is the one the goods LEFT: the party
 // on a challan is the one that held them there, which is also the stage the
@@ -551,6 +622,8 @@ module.exports = {
   isValidStage, isValidPartyUse, isValidChallanType, isGradedStage, isRateStage, isCheckerStage,
   countsDozens, balanceUnitFor, metresPerDozen,
   partyShort, partyTag, rateTotal,
+  INC_CODE_MIN, INC_CODE_MAX, INC_CODE_RE, LABEL_SEPARATOR,
+  holderCodeSql, incomingLabelSql, lotIncomingLabelSql, normIncCode, incCodeError, noIncCodeMessage,
   nextStage, destinationsFor, canSendTo,
   balanceOf, computeStatus, statusSql,
   moneyError, qtyError, revertReasonError, writeOffReasonError, challanError,

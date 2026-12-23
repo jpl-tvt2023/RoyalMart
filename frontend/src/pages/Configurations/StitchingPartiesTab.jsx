@@ -9,7 +9,7 @@ import { HistoryButton } from '../../components/shared/HistoryDrawer';
 import { useRBAC } from '../../hooks/useRBAC';
 import { PAGE } from '../../utils/permissions';
 import { formatDateTime } from '../../utils/formatters';
-import { PARTY_USE_STAGES } from '../../utils/stitching';
+import { PARTY_USE_STAGES, INC_CODE_MAX, incCodeError } from '../../utils/stitching';
 import {
   listStitchingParties, createStitchingParty, updateStitchingParty, deleteStitchingParty,
 } from '../../api/stitchingParties.api';
@@ -17,7 +17,7 @@ import {
 const inputCls = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30 focus:border-[#c1121f]';
 const thCls = 'px-4 py-2 text-left text-xs font-semibold text-gray-500 uppercase tracking-wide';
 
-const EMPTY_FORM = { name: '', short_name: '', uses: [] };
+const EMPTY_FORM = { name: '', short_name: '', inc_code: '', uses: [] };
 
 // Twin of SHORT_NAME_MAX in stitchingParties.controller.js.
 const SHORT_NAME_MAX = 10;
@@ -71,6 +71,7 @@ export default function StitchingPartiesTab() {
     setForm({
       name: row.name,
       short_name: row.short_name || '',
+      inc_code: row.inc_code || '',
       uses: (row.uses || []).filter(u => PARTY_USE_STAGES.includes(u)),
     });
     setFormError('');
@@ -86,10 +87,14 @@ export default function StitchingPartiesTab() {
     e.preventDefault();
     const name = form.name.trim();
     if (!name) { setFormError('Name is required'); return; }
+    const codeErr = incCodeError(form.inc_code);
+    if (codeErr) { setFormError(codeErr); return; }
     setSaving(true);
     setFormError('');
     try {
-      const body = { name, short_name: form.short_name.trim(), uses: form.uses };
+      const body = {
+        name, short_name: form.short_name.trim(), inc_code: form.inc_code.trim().toUpperCase(), uses: form.uses,
+      };
       if (modal === 'add') {
         await createStitchingParty(body);
         toast.success('Party added');
@@ -101,9 +106,9 @@ export default function StitchingPartiesTab() {
       load();
     } catch (err) {
       const message = err.response?.data?.message || 'Save failed';
-      // A duplicate name is about a specific field, so it reads better inline
-      // than as a toast that scrolls away. Same call as the prefixes tab.
-      if (err.response?.status === 409) setFormError(message);
+      // A duplicate name or code is about a specific field, so it reads better
+      // inline than as a toast that scrolls away. Same call as the prefixes tab.
+      if (err.response?.status === 409 || err.response?.status === 400) setFormError(message);
       else toast.error(message);
     } finally {
       setSaving(false);
@@ -142,6 +147,7 @@ export default function StitchingPartiesTab() {
               <tr>
                 <th className={thCls}>Name</th>
                 <th className={thCls}>Short Name</th>
+                <th className={thCls}>Inc No Code</th>
                 <th className={thCls}>Valid For</th>
                 <th className={thCls}>In Use</th>
                 <th className={thCls}>Status</th>
@@ -152,7 +158,7 @@ export default function StitchingPartiesTab() {
             <tbody className="divide-y divide-gray-100">
               {loading && [...Array(4)].map((_, i) => (
                 <tr key={`sk-${i}`}>
-                  {[...Array(7)].map((__, j) => (
+                  {[...Array(8)].map((__, j) => (
                     <td key={j} className="px-4 py-3"><div className="h-4 bg-gray-100 rounded animate-pulse" /></td>
                   ))}
                 </tr>
@@ -163,6 +169,9 @@ export default function StitchingPartiesTab() {
                   <td className="px-4 py-2 font-medium text-[#003049]">{row.name}</td>
                   <td className="px-4 py-2 font-mono text-gray-600">
                     {row.short_name || <span className="text-gray-300 font-sans">initials</span>}
+                  </td>
+                  <td className="px-4 py-2 font-mono text-gray-700">
+                    {row.inc_code || <span className="text-gray-300 font-sans">—</span>}
                   </td>
                   <td className="px-4 py-2">
                     {row.uses?.length ? (
@@ -249,6 +258,25 @@ export default function StitchingPartiesTab() {
             <p className="mt-1 text-[11px] text-gray-400">
               Shown on the Stitching page as “Stitching - {form.short_name.trim() || 'initials'}”.
               Leave blank to use the name&apos;s initials.
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-gray-600 mb-1">Inc No Code</label>
+            <input
+              value={form.inc_code}
+              onChange={e => setForm(f => ({ ...f, inc_code: e.target.value.toUpperCase() }))}
+              className={`${inputCls} font-mono uppercase`}
+              maxLength={INC_CODE_MAX}
+              placeholder="e.g. VM"
+            />
+            {/* 115: this party's own lot series. A receipt booked under it prints
+                its Incoming No as CODE-number, and a lot it holds further down the
+                chain shows the code ahead of the original number. */}
+            <p className="mt-1 text-[11px] text-gray-400">
+              {form.inc_code.trim()
+                ? <>Lots this party takes in read “{form.inc_code.trim().toUpperCase()}-41”. Changing it relabels all of them.</>
+                : 'The letters before the Incoming No of goods this party takes in (2 to 5). Needed before a receipt can be booked under it.'}
             </p>
           </div>
 

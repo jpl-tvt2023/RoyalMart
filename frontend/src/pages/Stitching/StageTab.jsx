@@ -745,8 +745,17 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
     },
     {
       key: 'incoming', header: 'Incoming No',
-      cell: r => (r.incoming_prefix || r.incoming_no
-        ? <span className="font-mono text-xs whitespace-nowrap">{r.incoming_prefix || ''}{r.incoming_no || ''}</span>
+      // The holder's code ahead of the original number (115): SVS-26 where it
+      // started, VM / SVS-26 once Vicky Mhatre holds it. Built by the server.
+      cell: r => (r.incoming_label
+        ? (
+          <span
+            className="font-mono text-xs whitespace-nowrap"
+            title={r.origin_label && r.origin_label !== r.incoming_label ? `Original Incoming No ${r.origin_label}` : undefined}
+          >
+            {r.incoming_label}
+          </span>
+        )
         : <span className="text-gray-300">—</span>),
     },
     // The warehouse's own number, beside the chain's, because at a warehouse
@@ -869,7 +878,7 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
         challan_no: r.challan_no || '',
         challan_type: r.challan_type || '',
         outbound_bill_no: r.outbound_bill_no || '',
-        incoming_no: `${r.incoming_prefix || ''}${r.incoming_no || ''}`,
+        incoming_no: r.incoming_label || '',
         warehouse_incoming_no: r.warehouse_incoming_no || '',
         checked_by_name: r.checked_by_name || '',
         updated_by_name: r.updated_by_name || '',
@@ -942,7 +951,7 @@ export default function StageTab({ stage, warehouse = null, tabKey = stage, onOp
       <div className="bg-white rounded-xl border border-gray-200 p-4 mb-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
           <input placeholder="PO / Challan Party" value={draft.party_name} onChange={e => setDraftField('party_name', e.target.value)} onKeyDown={onFilterKeyDown} className={inputCls} />
-          <input placeholder="Incoming No" value={draft.incoming_no} onChange={e => setDraftField('incoming_no', e.target.value)} onKeyDown={onFilterKeyDown} className={inputCls} />
+          <input placeholder="Incoming No, e.g. VM-41" value={draft.incoming_no} onChange={e => setDraftField('incoming_no', e.target.value)} onKeyDown={onFilterKeyDown} className={inputCls} />
           <input placeholder="Challan No" value={draft.challan_no} onChange={e => setDraftField('challan_no', e.target.value)} onKeyDown={onFilterKeyDown} className={inputCls} />
           <input placeholder="PO No" value={draft.po_order_no} onChange={e => setDraftField('po_order_no', e.target.value)} onKeyDown={onFilterKeyDown} className={inputCls} />
           <MultiSelect

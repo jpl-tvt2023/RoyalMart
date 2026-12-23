@@ -5,6 +5,7 @@ import Button from '../../components/ui/Button';
 import { addOutboundPOLineReceipt, updateOutboundPOLineReceipt } from '../../api/outboundPOs.api';
 import { listUsersLite } from '../../api/users.api';
 import { listWarehouses } from '../../api/warehouses.api';
+import { listStitchingParties } from '../../api/stitchingParties.api';
 import { shareBillFile } from '../../api/billFiles.api';
 import PendingBills from '../../components/bills/PendingBills';
 import BillQueueList from '../../components/bills/BillQueueList';
@@ -13,7 +14,9 @@ import { NO_PENDING_BILLS, reasonOf } from '../../utils/billFiles';
 import { ROLES } from '../../utils/roles';
 import { sortByText } from '../../utils/sort';
 import { checkerOptionsFor } from '../../utils/checkers';
-import { fmtNum, STOCK_STAGE, umKind, receiptStageBlockReason, isCheckerStage } from '../../utils/stitching';
+import {
+  fmtNum, STOCK_STAGE, umKind, receiptStageBlockReason, isCheckerStage, incomingLabel, noIncCodeMessage,
+} from '../../utils/stitching';
 import {
   EMPTY_RECEIPT, INCOMING_NO_MAX, NOTE_MAX,
   receiptFieldError, stageOptionsFor, defaultReceiptStage, receiptChoiceKey, fromReceiptChoiceKey,
@@ -23,6 +26,7 @@ import {
   outstandingOf, qtyDifference, offeredQtyDiffAction,
   receiptCountsDozens, metresPerDozen,
   receiptIsGraded, receiptGradeTotal, GRADE_FIELDS,
+  receiptTakesParty, stagePartyOptions,
 } from './receiptFields';
 
 const inputBase = 'px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30 focus:border-[#c1121f]';
@@ -163,6 +167,9 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
   const [checkers, setCheckers] = useState([]);
   // Our warehouses: the Warehouse stage is one option per warehouse.
   const [warehouses, setWarehouses] = useState([]);
+  // The stitching party master, for the Stage Party (115). null until loaded,
+  // so validation judges only "required" in the meantime.
+  const [parties, setParties] = useState(null);
 
   // Only articles that go through Stitching have a stage. Everything else on an
   // outbound PO is received and done with.
@@ -202,6 +209,16 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
   // A receipt with no checker stored (053's synthesized rows) stays editable
   // without inventing one, as with Bill No -- unless it is changing stage.
   const requireChecker = isAdd || stageChanged || storedChecker != null;
+  // WHO HOLDS THE GOODS at Processing, Stitching or Packing (115): the party
+  // whose book the Incoming No is in, and whose code prints before it. Once a
+  // challan has gone out of the lot the party moves with the challans, so it is
+  // changed on the Stitching page instead -- the server refuses it here.
+  const takesParty = receiptTakesParty(line, stage);
+  const storedParty = isAdd ? null : (receipt.stage_party_name || null);
+  const partyLocked = !isAdd && !stageChanged && Number(receipt.challans_out) > 0;
+  const partyOptions = stagePartyOptions(parties, stage, stageChanged ? null : storedParty);
+  const pickedParty = (parties || []).find(p => String(p.name).toLowerCase()
+    === String(form.stage_party_name ?? '').trim().toLowerCase()) || null;
   const takesMetres = receiptTakesMetres(line, kind);
   const metresFromQty = takesMetres && kind === 'metre';
   const dozensDerivable = receiptDozensDerivable(line, kind, stage);
@@ -287,6 +304,7 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
       // earlier stage may hold whoever entered it, which is no checker.
       outbound_bill_no: receipt.outbound_bill_no ?? '',
       checked_by: !stitching || isCheckerStage(receipt.incoming_stage) ? (receipt.checked_by ?? '') : '',
+      stage_party_name: receipt.stage_party_name ?? '',
     });
   // Primitives, not the line object: the page may hand over a fresh object on
   // any render, and resetting on identity would wipe what the user is typing.
@@ -310,6 +328,17 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
       .catch(() => {
         setWarehouses([]);
         toast.error('Could not load the warehouse list');
+      });
+  }, []);
+
+  // Fetched when the form opens, like the warehouses: a code set in Purchase
+  // Config a minute ago is already here.
+  useEffect(() => {
+    listStitchingParties()
+      .then(rows => setParties(sortByText(rows || [], p => p.name)))
+      .catch(() => {
+        setParties(null);
+        toast.error('Could not load the stitching party list');
       });
   }, []);
 
@@ -344,7 +373,10 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
 
   const submit = async (e) => {
     e.preventDefault();
-    const err = receiptFieldError(form, { requireBillNo: isAdd || hadBillNo, requireChecker, line });
+    const err = receiptFieldError(form, {
+      requireBillNo: isAdd || hadBillNo, requireChecker, line,
+      party: { parties, stored: storedParty, stageMoved: stageChanged },
+    });
     if (err) { toast.error(err); return; }
     setSaving(true);
     try {
@@ -369,6 +401,9 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
         payload.incoming_stage = form.incoming_stage || null;
         // Into the Warehouse stage, which warehouse -- its prefix follows.
         if (form.incoming_stage === STOCK_STAGE) payload.warehouse_id = Number(form.warehouse_id);
+        // Who holds the goods there (115). Restating the stored one is fine:
+        // the server judges only a party new to this receipt.
+        if (takesParty) payload.stage_party_name = String(form.stage_party_name ?? '').trim();
         // Sent only when typed: a UM in metres is copied across by the server,
         // and goods bought in dozens or pieces carry none.
         payload.qty_in_metres = takesMetres && !metresFromQty && form.qty_in_metres !== ''
@@ -441,6 +476,24 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
         ? `Processing is not available: ${processingBlocked.split(' — ')[0].toLowerCase()}`
         : 'Where these goods arrived — the fields below follow from it';
 
+  // What the Incoming No will print as (115): the Stage Party's code at a
+  // job-work stage, so staff see "VM-41" while typing 41.
+  const typedNo = String(form.incoming_no ?? '').trim();
+  const partyCode = String(pickedParty?.inc_code ?? '').trim();
+  const incomingHint = !stitching
+    ? 'The gate register number, digits only'
+    : stage === STOCK_STAGE
+      ? `${warehouseName}'s gate register number, digits only — its code prints before it`
+      : !takesParty
+        ? 'The gate register number, digits only'
+        : !pickedParty
+          ? 'Digits only — pick the Stage Party above, and its code prints before the number'
+          : !partyCode
+            ? noIncCodeMessage(pickedParty.name)
+            : typedNo
+              ? `Digits only — shown as ${incomingLabel(partyCode, typedNo)}`
+              : `Digits only — shown as ${partyCode}-<number>`;
+
   return (
     <Modal isOpen onClose={onClose} title={isAdd ? 'Add Receipt' : 'Edit Receipt'} size="lg">
       <form onSubmit={submit} className="space-y-4">
@@ -469,6 +522,36 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
                 {stageOptions.map(o => (
                   <option key={o.value} value={o.value} disabled={o.disabled}>
                     {o.label}{o.disabled ? ' (not available)' : ''}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+
+          {/* WHO HOLDS THE GOODS there (115), straight under the Stage: the
+              party whose book the Incoming No is in. Its Inc No code prints
+              before the number, so a party without one can't be picked. */}
+          {takesParty && (
+            <Field
+              label="Stage Party"
+              required
+              className="sm:col-span-2"
+              hint={partyLocked
+                ? 'Challans have gone out of this lot — change its Stage Party on the Stitching page'
+                : pickedParty && !String(pickedParty.inc_code ?? '').trim()
+                  ? noIncCodeMessage(pickedParty.name)
+                  : `Who holds the goods at ${stage} — the Incoming No is a number in their book`}
+            >
+              <select
+                value={form.stage_party_name}
+                onChange={e => setField('stage_party_name', e.target.value)}
+                className={inputCls}
+                disabled={partyLocked}
+              >
+                <option value="">Stage Party…</option>
+                {partyOptions.map(p => (
+                  <option key={p.name} value={p.name}>
+                    {p.name}{p.inc_code ? ` (${p.inc_code})` : ' — no Inc No code'}
                   </option>
                 ))}
               </select>
@@ -711,9 +794,7 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
             <Field
               label="Incoming No"
               required={stitching}
-              hint={stitching
-                ? 'The gate register number, digits only — the code that prints before it follows from the stage'
-                : 'The gate register number, digits only'}
+              hint={incomingHint}
             >
               {/* Not stripped as it is typed: an older receipt's non-numeric
                   number shows as it is, and Save says what is wrong with it. */}

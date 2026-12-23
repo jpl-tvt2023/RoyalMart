@@ -695,14 +695,14 @@ export default function OutboundPODetail() {
                                             onChanged={() => setBillsKey((k) => k + 1)}
                                             count={receipt.bill_file_count}
                                             readOnly={readOnly}
-                                            title={`Bills · receipt ${receipt.incoming_no ? `${receipt.incoming_prefix || ''}${receipt.incoming_no}` : `#${receipt.id}`}${receipt.bill_no ? ` · bill #${receipt.bill_no}` : ''}`}
+                                            title={`Bills · receipt ${receipt.incoming_label || `#${receipt.id}`}${receipt.bill_no ? ` · bill #${receipt.bill_no}` : ''}`}
                                           />
                                         )}
                                       </div>
                                     </td>
-                                    {/* Prefix and number read as one value: the prefix records
-                                        which stage the goods arrived at, and is what puts the lot
-                                        on a Stitching tab. */}
+                                    {/* Read as one value, the way every screen prints it (115):
+                                        the Stage Party's Inc No code -- or the warehouse's prefix --
+                                        then the number. The server builds it (incoming_label). */}
                                     <td
                                       className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''} ${(receipt.flags || []).some(f => f === 'missing_incoming_no' || f === 'non_numeric_incoming_no' || f === 'missing_incoming_stage' || f === 'missing_warehouse') ? 'text-amber-600' : ''}`}
                                       title={receiptIncomingHint(receipt)}
@@ -713,7 +713,7 @@ export default function OutboundPODetail() {
                                       {receipt.direct_stage
                                         ? <span className="text-gray-600">Sold · <span className="font-mono">{receipt.outbound_bill_no || '—'}</span></span>
                                         : receipt.incoming_no
-                                          ? <span className="font-mono">{receipt.incoming_prefix || ''}{receipt.incoming_no}</span>
+                                          ? <span className="font-mono">{receipt.incoming_label || receipt.incoming_no}</span>
                                           : '—'}
                                       {/* Colour alone is not a signal everyone can see, so the
                                           flagged state also carries a glyph. */}
