@@ -514,8 +514,7 @@ export default function ChallanModal({ lot, challan = null, onClose, onSaved }) 
           </div>
           <div className="text-gray-500 text-xs mt-0.5">
             {lot.stage_label || lot.stage} · {lot.vendor_name || lot.party_name} · PO {lot.po_order_no}
-            {lot.incoming_prefix || lot.incoming_no
-              ? ` · ${lot.incoming_prefix || ''}${lot.incoming_no || ''}` : ''}
+            {lot.incoming_label ? ` · ${lot.incoming_label}` : ''}
           </div>
           <div className="text-gray-600 text-xs mt-1">
             Available <span className="font-semibold text-[#003049]">{fmtNum(available)}{unit}</span>

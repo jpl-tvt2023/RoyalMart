@@ -2,6 +2,7 @@ const request = require('supertest');
 const zlib = require('zlib');
 const app = require('../app');
 const { db } = require('./helpers/db');
+const { stageHolder } = require('./helpers/stageParty');
 
 // Bills on outbound lots (migration 110): a PDF or a photo on a receipt or a
 // challan line. One bill may cover several lots of ONE kind on ONE PO, stored
@@ -53,6 +54,7 @@ async function lot(po) {
   const res = await A(request(app).post(`/api/outbound-pos/${po.poId}/lines/${po.lineId}/receipts`)).send({
     received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
     qty_in_metres: 100, incoming_no: gateNo(), incoming_stage: 'Processing',
+    stage_party_name: (await stageHolder()).name,
   });
   expect(res.status).toBe(201);
   return res.body.id;
@@ -173,7 +175,8 @@ describe('adding bills', () => {
       sql: "SELECT * FROM audit_logs WHERE action_type = 'BILL_FILE_ADD' AND entity_type = 'outbound_po_line' AND entity_id = ? ORDER BY id DESC LIMIT 1",
       args: [po.lineId],
     });
-    expect(rows[0].description).toMatch(/audit-me\.pdf on Receipt PRC/);
+    // Named by its Incoming No as printed (115): the Stage Party's code, then the number.
+    expect(rows[0].description).toContain(`audit-me.pdf on Receipt ${(await stageHolder()).code}-`);
 
     const entryId = await challan(receiptId);
     await upload('entry', entryId, pdf(), { name: 'job-work.pdf' });
@@ -201,7 +204,7 @@ describe('one bill on several lots', () => {
 
     const onB = (await listOf('receipt', b)).body[0];
     expect(onB.also_on.map((x) => x.ref_id).sort()).toEqual([a, c].sort());
-    expect(onB.also_on[0].label).toMatch(/^Receipt PRC/);
+    expect(onB.also_on[0].label.startsWith(`Receipt ${(await stageHolder()).code}-`)).toBe(true);
   });
 
   test('a receipt\'s bill never goes on a challan, nor a challan\'s on a receipt', async () => {

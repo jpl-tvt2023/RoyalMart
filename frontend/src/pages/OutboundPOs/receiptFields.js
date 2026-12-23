@@ -9,13 +9,14 @@ import {
   moneyError, qtyError, STAGES, EPSILON, countsDozens, metresPerDozen,
   isGradedStage, CHALLAN_TYPES, GRADE_COLUMNS, EXIT_STAGE, STOCK_STAGE, isCheckerStage,
   umKind, countsInDozens, derivedDozens, convertQty, receiptHasMetres, receiptStageBlockReason,
-  warehouseTabKey, warehouseIdOfTab,
+  warehouseTabKey, warehouseIdOfTab, RATE_STAGES, isRateStage, noIncCodeMessage,
 } from '../../utils/stitching';
 
 // Twins of INCOMING_NO_MAX and INCOMING_NO_RE in
 // backend/src/controllers/outboundPOs.controller.js, keep them in step. The
 // Incoming No is the gate register's number, digits only (2026-12-19): the code
-// before it follows from the stage and is never typed.
+// before it is never typed -- the Stage Party's Inc No code at Processing,
+// Stitching or Packing (115), the warehouse's prefix at a warehouse.
 export const INCOMING_NO_MAX = 50;
 export const INCOMING_NO_RE = /^\d+$/;
 
@@ -42,8 +43,39 @@ export const EMPTY_RECEIPT = {
   process_rate: '', incoming_stage: '', warehouse_id: '',
   qty_in_metres: '', received_dozens: '', qty_diff_action: '', qty_diff_reason: '',
   fresh_dozens: '0', second_dozens: '0', third_dozens: '0', note: '',
-  outbound_bill_no: '', checked_by: '',
+  outbound_bill_no: '', checked_by: '', stage_party_name: '',
 };
+
+// THE STAGE PARTY (115): who holds the goods at Processing, Stitching or
+// Packing -- the party whose book the Incoming No is in, and whose Inc No code
+// prints before it. Twins of MSG in backend/src/services/stageParty.service.js,
+// verbatim.
+const RATE_STAGE_WORDS = `${RATE_STAGES.slice(0, -1).join(', ')} or ${RATE_STAGES[RATE_STAGES.length - 1]}`;
+export const PARTY_MSG = {
+  required: 'Stage Party is required',
+  notFound: 'Stage Party not found',
+  inactive: (name) => `${name} is no longer active — pick another party`,
+  notHere: (name, stage) => `${name} does not work at ${stage}`,
+  onlyAt: `A Stage Party applies only at ${RATE_STAGE_WORDS}`,
+  locked: 'This lot has challans out of it — change its Stage Party on the Stitching page',
+};
+
+// Whether the receipt names its Stage Party: a stitching line at a job-work
+// stage. Twin of the gate in receiptPartyCheck on the server.
+export const receiptTakesParty = (line, stage) => isStitchingLine(line) && isRateStage(stage);
+
+const sameName = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+
+// The parties the dropdown offers at a stage: active and tagged for it, plus the
+// one an edited receipt already holds, so a party retired or re-tagged since
+// still shows rather than a blank.
+export function stagePartyOptions(parties, stage, stored = null) {
+  const offered = (parties || []).filter(p => p.is_active && (p.uses || []).includes(stage));
+  const kept = stored && !offered.some(p => sameName(p.name, stored))
+    ? (parties || []).find(p => sameName(p.name, stored)) || { name: stored, inc_code: null, is_active: 0, uses: [] }
+    : null;
+  return kept ? [...offered, kept] : offered;
+}
 
 // Whether this line's article travels the Stitching stages -- the "Goes through
 // Stitching" tick on the outbound product master, riding down on the PO line.
@@ -251,7 +283,13 @@ export function offeredQtyDiffAction(difference) {
 // checker stored and is not changing stage -- 053's synthesized rows, which
 // predate Checked By. The server judges a checker only when one is sent or the
 // stage moves.
-export function receiptFieldError(v, { requireBillNo = true, requireChecker = true, line = null } = {}) {
+// `party` carries what the Stage Party check needs: the master list (null
+// while it loads -- only "required" is judged then), the party an edited
+// receipt already holds, and whether the edit moves the stage.
+export function receiptFieldError(v, {
+  requireBillNo = true, requireChecker = true, line = null,
+  party: { parties = null, stored = null, stageMoved = false } = {},
+} = {}) {
   const stitching = isStitchingLine(line);
   const kind = receiptUmKind(v, line);
   const stage = String(v.incoming_stage ?? '').trim();
@@ -271,6 +309,22 @@ export function receiptFieldError(v, { requireBillNo = true, requireChecker = tr
     if (stage === STOCK_STAGE && noWarehouse) return 'Warehouse is required';
   } else if (noWarehouse) {
     return 'Warehouse is required';
+  }
+
+  // Then who holds the goods there (115), in the slot the server checks it --
+  // straight after the stage. The party it already has, restated, is never
+  // judged: one retired or re-tagged since must not block an unrelated edit.
+  if (receiptTakesParty(line, stage)) {
+    const name = String(v.stage_party_name ?? '').trim();
+    if (!name) return PARTY_MSG.required;
+    const kept = !stageMoved && stored && sameName(stored, name);
+    if (!kept && parties) {
+      const party = parties.find(p => sameName(p.name, name));
+      if (!party) return PARTY_MSG.notFound;
+      if (!party.is_active) return PARTY_MSG.inactive(party.name);
+      if (!(party.uses || []).includes(stage)) return PARTY_MSG.notHere(party.name, stage);
+      if (!String(party.inc_code ?? '').trim()) return noIncCodeMessage(party.name);
+    }
   }
 
   if (!v.received_qty || Number(v.received_qty) <= 0) return 'Received Qty is required';

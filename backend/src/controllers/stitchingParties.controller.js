@@ -11,7 +11,9 @@
 // backfill leaves every imported name in.
 const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
-const { PARTY_USE_STAGES, isValidPartyUse } = require('../services/stitching.service');
+const {
+  PARTY_USE_STAGES, isValidPartyUse, incCodeError, normIncCode,
+} = require('../services/stitching.service');
 
 const NAME_MAX = 50;
 
@@ -28,6 +30,33 @@ function shortNameError(v) {
   const s = normName(v);
   if (s.length > SHORT_NAME_MAX) return `Short Name must be ${SHORT_NAME_MAX} characters or less`;
   return null;
+}
+
+// THE INC NO CODE (115): the letters before every Incoming No in this party's
+// book -- VM-41 is Vicky Mhatre's 41st lot. Optional here (a party that never
+// receives goods on a PO needs none), required before a receipt can be booked
+// under it (stageParty.service.js). 2 to 5 letters, stored in capitals, unique
+// among parties, and never a stitching prefix (PNL, STC ...): a label reads
+// PNL / VM-41, so a party coded PNL would be indistinguishable from Panchal.
+// Changing it relabels every lot the party holds -- nothing stores the code.
+// Returns [code, error, status]; `selfId` is the party being edited.
+async function incCodeCheck(raw, selfId, client) {
+  const err = incCodeError(raw);
+  if (err) return [null, err, 400];
+  const code = normIncCode(raw);
+  if (!code) return [null, null];
+  const executor = client || db;
+  const { rows: taken } = await executor.execute({
+    sql: 'SELECT name FROM stitching_parties WHERE inc_code = ? COLLATE NOCASE AND id <> ?',
+    args: [code, selfId ?? 0],
+  });
+  if (taken.length) return [null, `Inc No code ${code} is already ${taken[0].name}'s`, 409];
+  const { rows: prefix } = await executor.execute({
+    sql: 'SELECT prefix FROM stitching_prefixes WHERE prefix = ? COLLATE NOCASE',
+    args: [code],
+  });
+  if (prefix.length) return [null, `Inc No code ${code} is a stage / warehouse prefix — pick another`, 400];
+  return [code, null];
 }
 
 // Returns a de-duplicated, canonically ordered list, or an error string. Order
@@ -71,7 +100,7 @@ const outward = (row) => ({
 async function list(req, res, next) {
   try {
     const { rows } = await db.execute(
-      `SELECT p.id, p.name, p.short_name, p.is_active, p.created_at, p.updated_at,
+      `SELECT p.id, p.name, p.short_name, p.inc_code, p.is_active, p.created_at, p.updated_at,
               u.name AS updated_by_name,
               (SELECT group_concat(x.use_stage, ',')
                  FROM (SELECT use_stage FROM stitching_party_uses
@@ -98,13 +127,15 @@ async function create(req, res, next) {
     const shortErr = shortNameError(req.body?.short_name);
     if (shortErr) { await tx.rollback(); return res.status(400).json({ message: shortErr }); }
     const shortName = normName(req.body?.short_name) || null;
+    const [incCode, codeErr, codeStatus] = await incCodeCheck(req.body?.inc_code, null, tx);
+    if (codeErr) { await tx.rollback(); return res.status(codeStatus).json({ message: codeErr }); }
     const { uses, error } = validateUses(req.body?.uses);
     if (error) { await tx.rollback(); return res.status(400).json({ message: error }); }
 
     const { rows } = await tx.execute({
-      sql: `INSERT INTO stitching_parties (name, short_name, updated_by)
-            VALUES (?, ?, ?) RETURNING id, name, short_name, is_active, created_at`,
-      args: [name, shortName, req.user.id],
+      sql: `INSERT INTO stitching_parties (name, short_name, inc_code, updated_by)
+            VALUES (?, ?, ?, ?) RETURNING id, name, short_name, inc_code, is_active, created_at`,
+      args: [name, shortName, incCode, req.user.id],
     });
     const party = rows[0];
     for (const u of uses) {
@@ -117,7 +148,7 @@ async function create(req, res, next) {
       client: tx,
       userId: req.user.id,
       actionType: 'STITCHING_PARTY_CREATE',
-      description: `Added stitching party "${name}"${uses.length ? ` for ${uses.join(', ')}` : ' with no uses tagged yet'}`,
+      description: `Added stitching party "${name}"${incCode ? ` (Inc No code ${incCode})` : ''}${uses.length ? ` for ${uses.join(', ')}` : ' with no uses tagged yet'}`,
       entityType: 'stitching_party',
       entityId: party.id,
       entityRef: name,
@@ -139,7 +170,7 @@ async function update(req, res, next) {
     const { id } = req.params;
     const has = (k) => Object.prototype.hasOwnProperty.call(req.body || {}, k);
     const { rows: existing } = await tx.execute({
-      sql: `SELECT p.id, p.name, p.short_name, p.is_active,
+      sql: `SELECT p.id, p.name, p.short_name, p.inc_code, p.is_active,
                    (SELECT group_concat(x.use_stage, ',')
                       FROM (SELECT use_stage FROM stitching_party_uses
                              WHERE party_id = p.id ORDER BY use_stage) x) AS uses
@@ -170,6 +201,13 @@ async function update(req, res, next) {
       nextShort = normName(req.body.short_name) || null;
     }
 
+    let nextIncCode = current.inc_code ?? null;
+    if (has('inc_code')) {
+      const [code, err, status] = await incCodeCheck(req.body.inc_code, current.id, tx);
+      if (err) { await tx.rollback(); return res.status(status).json({ message: err }); }
+      nextIncCode = code;
+    }
+
     let nextUses = current.uses;
     if (has('uses')) {
       const { uses, error } = validateUses(req.body.uses);
@@ -185,16 +223,16 @@ async function update(req, res, next) {
     // they were raised under. That is the same trade outbound_po_lines makes
     // with its article fields, and it is why a rename is allowed while in use.
     const changes = diffFields(
-      { name: current.name, short_name: current.short_name ?? null, is_active: current.is_active, uses: current.uses.join(', ') },
-      { name: nextName, short_name: nextShort, is_active: nextActive, uses: nextUses.join(', ') },
-      ['name', 'short_name', 'is_active', 'uses'],
+      { name: current.name, short_name: current.short_name ?? null, inc_code: current.inc_code ?? null, is_active: current.is_active, uses: current.uses.join(', ') },
+      { name: nextName, short_name: nextShort, inc_code: nextIncCode, is_active: nextActive, uses: nextUses.join(', ') },
+      ['name', 'short_name', 'inc_code', 'is_active', 'uses'],
     );
 
     const { rows } = await tx.execute({
-      sql: `UPDATE stitching_parties SET name = ?, short_name = ?, is_active = ?, updated_by = ?,
+      sql: `UPDATE stitching_parties SET name = ?, short_name = ?, inc_code = ?, is_active = ?, updated_by = ?,
               updated_at = datetime('now')
-            WHERE id = ? RETURNING id, name, short_name, is_active, created_at, updated_at`,
-      args: [nextName, nextShort, nextActive, req.user.id, id],
+            WHERE id = ? RETURNING id, name, short_name, inc_code, is_active, created_at, updated_at`,
+      args: [nextName, nextShort, nextIncCode, nextActive, req.user.id, id],
     });
 
     if (has('uses')) {

@@ -11,7 +11,15 @@ const {
   partyTag, rateTotal,
   statusSql, moneyError, qtyError, challanError,
   revertReasonError, writeOffReasonError, challanDiffError,
+  holderCodeSql, incomingLabelSql, lotIncomingLabelSql,
 } = require('../services/stitching.service');
+const { pickedPartyError } = require('../services/stageParty.service');
+
+// THE INCOMING NO's code, per half of LOTS_CTE (115 -- see holderCodeSql). `hp`
+// is the lot's Stage Party, `osp`/`ohp` the origin receipt's prefix and party.
+const RECEIPT_CODE_SQL = holderCodeSql('COALESCE(sp.stage, r.direct_stage)', 'sp.prefix', 'hp.inc_code');
+const ENTRY_CODE_SQL = holderCodeSql('e.stage', 'sp.prefix', 'hp.inc_code');
+const ORIGIN_CODE_SQL = holderCodeSql('COALESCE(osp.stage, orr.direct_stage)', 'osp.prefix', 'ohp.inc_code');
 
 // The dozen stages as a SQL list, built from the constant so the two can never
 // disagree about which lots count dozens.
@@ -45,7 +53,7 @@ const SORT_COLUMNS = {
   id: 'id',
   party_name: 'party_name',
   item_name: 'item_name',
-  incoming_no: 'full_incoming_no',
+  incoming_no: 'incoming_label',
   received_qty: 'received_qty',
   balance: 'balance',
   status: 'status',
@@ -184,12 +192,20 @@ WITH lots AS (
     -- WHICH WAREHOUSE, at the Warehouse stage (096). Read off the prefix the lot
     -- is numbered under -- never stored on the lot -- so a rename shows on every
     -- lot at once. NULL at every other stage. Appended last in both halves.
-    sp.warehouse_id AS warehouse_id, w.name AS warehouse_name, w.code AS warehouse_code
+    sp.warehouse_id AS warehouse_id, w.name AS warehouse_name, w.code AS warehouse_code,
+    -- THE INCOMING NO (115), appended last in both halves: the code of whoever
+    -- holds the lot, and the OG -- the origin receipt's code and number, which
+    -- on an origin lot is the lot itself. LOT_SELECT turns them into the label.
+    ${RECEIPT_CODE_SQL} AS holder_code, ${RECEIPT_CODE_SQL} AS origin_code,
+    ${incomingLabelSql(RECEIPT_CODE_SQL, 'r.incoming_no')} AS origin_label
   FROM outbound_po_line_receipts r
   -- LEFT: a receipt booked straight into Third Party has no prefix -- nothing
   -- arrives there to number -- and holds its stage in direct_stage instead.
   LEFT JOIN stitching_prefixes sp ON sp.id = r.incoming_prefix_id
   LEFT JOIN warehouses w ON w.id = sp.warehouse_id
+  -- The Stage Party's Inc No code. Matched by name (unique, NOCASE) because a
+  -- lot keeps its party as text, the way the party tags already read it.
+  LEFT JOIN stitching_parties hp ON hp.name = r.stage_party_name COLLATE NOCASE
   JOIN outbound_po_lines l ON l.id = r.line_id AND l.deleted_at IS NULL
   -- ONLY WHAT GOES THROUGH STITCHING (the goes_to_stitching tick). Packaging,
   -- barcodes and corrugated boxes are received and done with -- they travel no
@@ -260,7 +276,11 @@ WITH lots AS (
     -- Appended last, matching the receipt half: read off the chain's origin.
     COALESCE(orr.unit_metric, l.unit_metric) AS po_unit_metric,
     -- The warehouse, off this lot's own prefix -- the same three as the receipt half.
-    sp.warehouse_id AS warehouse_id, w.name AS warehouse_name, w.code AS warehouse_code
+    sp.warehouse_id AS warehouse_id, w.name AS warehouse_name, w.code AS warehouse_code,
+    -- The holder's code, and the OG read off the ORIGIN receipt -- not the
+    -- number carried onto this row -- so every lot in a chain points at one.
+    ${ENTRY_CODE_SQL} AS holder_code, ${ORIGIN_CODE_SQL} AS origin_code,
+    ${incomingLabelSql(ORIGIN_CODE_SQL, 'orr.incoming_no')} AS origin_label
   FROM stitching_entries e
   JOIN outbound_po_line_receipts orr ON orr.id = e.origin_receipt_id
   JOIN outbound_po_lines l ON l.id = orr.line_id
@@ -268,6 +288,10 @@ WITH lots AS (
   JOIN outbound_vendors v ON v.id = p.vendor_id
   LEFT JOIN stitching_prefixes sp ON sp.id = e.incoming_prefix_id
   LEFT JOIN warehouses w ON w.id = sp.warehouse_id
+  LEFT JOIN stitching_parties hp ON hp.name = e.stage_party_name COLLATE NOCASE
+  -- The origin receipt's own stage and party, for the OG's code.
+  LEFT JOIN stitching_prefixes osp ON osp.id = orr.incoming_prefix_id
+  LEFT JOIN stitching_parties ohp ON ohp.name = orr.stage_party_name COLLATE NOCASE
   LEFT JOIN outbound_po_line_receipts pr ON pr.id = e.parent_receipt_id
   LEFT JOIN stitching_entries pe ON pe.id = e.parent_entry_id
   LEFT JOIN stitching_prefixes psp ON psp.id = pr.incoming_prefix_id
@@ -294,7 +318,10 @@ const LOT_SELECT = `
          -- sent, which is why it renders blank rather than as a zero.
          sent_qty - received_qty AS short,
          ${statusSql('stage', 'qty_basis', 'forwarded', 'closed_at')} AS status,
-         COALESCE(incoming_prefix, '') || COALESCE(incoming_no, '') AS full_incoming_no,
+         -- The Incoming No the page shows (115): SVS-26, VM / SVS-26, PNL-387.
+         ${lotIncomingLabelSql({
+           src: 'src', stage: 'stage', holderCode: 'holder_code', originCode: 'origin_code', originLabel: 'origin_label',
+         })} AS incoming_label,
          -- Bills attached to the lot (110): the paperclip's count.
          (SELECT COUNT(*) FROM outbound_bill_files bf
            WHERE bf.src = lots.src AND bf.ref_id = lots.id AND bf.deleted_at IS NULL) AS bill_file_count
@@ -349,11 +376,11 @@ function buildWhere(query, { excludeStage = false, excludeStatus = false } = {})
     where.push('item_name = ?');
     args.push(query.item_name);
   }
-  // Matched against prefix+number so searching the number the way it is printed
-  // still finds it, even though the two halves are stored apart.
+  // Matched against the label as printed (VM / SVS-26) and against the OG
+  // (SVS-26), so one search for the original number finds the whole chain.
   if (query.incoming_no) {
-    where.push('full_incoming_no LIKE ?');
-    args.push(`%${query.incoming_no}%`);
+    where.push('(incoming_label LIKE ? OR origin_label LIKE ?)');
+    args.push(`%${query.incoming_no}%`, `%${query.incoming_no}%`);
   }
   // A lot's own challan is the one it arrived under, which is only visible from
   // the tab its PARENT is on -- so searching from either side has to work. Hence
@@ -1583,10 +1610,28 @@ async function setStage(req, res, next) {
     if (!has('stage_party_name') && !has('stage_rate')) {
       return res.status(400).json({ message: 'Send stage_party_name or stage_rate' });
     }
+    let partyName = has('stage_party_name') ? req.body.stage_party_name : undefined;
     if (has('stage_party_name')) {
       const p = trimOrNull(req.body.stage_party_name);
       if (p && p.length > TEXT_MAX) {
         return res.status(400).json({ message: `Stage Party must be ${TEXT_MAX} characters or less` });
+      }
+      // An ORIGIN lot at Processing, Stitching or Packing: its Incoming No is a
+      // number in this party's book -- the OG every later lot points at (115) --
+      // so a party set on it here must be on the master with an Inc No code, the
+      // receipt form's own rule. Restating the party it has is not checked, and
+      // active / tagged are left to the dropdown, as they always were here.
+      //
+      // Deliberately NOT applied to a challan's sender, which the sender model
+      // also writes onto the lot: the challan form pre-fills it with the lot's
+      // party, and a sender changed there is a correction of who held the goods
+      // -- refusing it would block the hand-over itself. A lot whose party has no
+      // code shows the stage prefix instead (holderCodeSql).
+      const changed = String(p ?? '').toLowerCase() !== String(lot.stage_party_name ?? '').toLowerCase();
+      if (changed && lot.src === 'receipt' && isRateStage(lot.stage)) {
+        const [canonical, err] = await pickedPartyError(p, lot.stage, { strict: false });
+        if (err) return res.status(400).json({ message: err });
+        partyName = canonical;
       }
     }
     if (has('stage_rate')) {
@@ -1600,7 +1645,7 @@ async function setStage(req, res, next) {
     }
 
     const plan = await planStageSync(lot, {
-      party: has('stage_party_name') ? req.body.stage_party_name : undefined,
+      party: partyName,
       rate: has('stage_rate') ? req.body.stage_rate : undefined,
     });
     if (plan.error) return res.status(400).json({ message: plan.error });
@@ -2344,7 +2389,8 @@ async function journey(req, res, next) {
         // metres -- wrong for anything bought by the piece.
         unit_metric: anchor.unit_metric,
         po_order_no: anchor.po_order_no,
-        origin_incoming_no: root ? `${root.incoming_prefix || ''}${root.incoming_no || ''}` : null,
+        // The OG every node points at (115): the origin receipt's own label.
+        origin_incoming_no: root ? (root.incoming_label ?? null) : (anchor.origin_label ?? null),
         // The PO quantity, in metres -- the one metre figure every chain starts from.
         origin_qty: root ? Number(root.received_qty) : null,
         origin_rate: root ? Number(root.po_rate) : null,

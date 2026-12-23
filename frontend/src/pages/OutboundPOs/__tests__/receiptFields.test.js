@@ -6,6 +6,7 @@ import {
   receiptSettledDozens, receiptTakesMetres, receiptChoiceKey, fromReceiptChoiceKey,
   receiptTakesChecker,
   receiptUnitOptions, defaultReceiptUnit, receiptTypesLineQty, lineQtyOf,
+  PARTY_MSG, receiptTakesParty, stagePartyOptions,
 } from '../receiptFields';
 import { STAGES, umKind } from '../../../utils/stitching';
 
@@ -17,7 +18,7 @@ const pieces = { qty: 1000, received: 0, short: 0, goes_to_stitching: 1, unit_me
 // The minimum a receipt needs before the fabric rules are the thing failing.
 const valid = {
   received_qty: 10, unit_metric: 'taga', received_rate: 10, bill_no: 'B-1',
-  incoming_no: '1', incoming_stage: 'Processing', qty_in_metres: 400,
+  incoming_no: '1', incoming_stage: 'Processing', qty_in_metres: 400, stage_party_name: 'Vicky Mhatre',
 };
 
 describe('isStitchingLine', () => {
@@ -462,5 +463,66 @@ describe('receipts in the unit the goods arrive in', () => {
       .receive_unit_metric).toBe('pcs');
     expect(toLineState({ id: 1, category: 'Raw Material', item_name: 'Socks', unit_metric: 'doz' })
       .receive_unit_metric).toBeNull();
+  });
+});
+
+// THE STAGE PARTY (115): who holds the goods at Processing, Stitching or
+// Packing, and whose Inc No code prints before the number. Twin of
+// receiptPartyCheck in outboundPOs.controller.js -- same slot, same messages.
+describe('the Stage Party on a receipt', () => {
+  const parties = [
+    { name: 'Vicky Mhatre', inc_code: 'VM', is_active: 1, uses: ['Packing', 'Processing'] },
+    { name: 'Alok Dying', inc_code: null, is_active: 1, uses: ['Processing'] },
+    { name: 'Old Hands', inc_code: 'OH', is_active: 0, uses: ['Processing'] },
+    { name: 'Mahakali creation', inc_code: 'MKC', is_active: 1, uses: ['Stitching'] },
+  ];
+  const party = (over = {}) => ({ parties, stored: null, stageMoved: false, ...over });
+
+  test('is asked only at the job-work stages of a stitching line', () => {
+    expect(receiptTakesParty(fabric, 'Processing')).toBe(true);
+    expect(receiptTakesParty(fabric, 'Packing')).toBe(true);
+    expect(receiptTakesParty(fabric, 'Warehouse')).toBe(false);
+    expect(receiptTakesParty(fabric, 'Third Party')).toBe(false);
+    expect(receiptTakesParty(packaging, 'Processing')).toBe(false);
+  });
+
+  test('is checked straight after the stage, before Received Qty', () => {
+    expect(receiptFieldError({ ...valid, stage_party_name: '', received_qty: '' }, { line: fabric }))
+      .toBe(PARTY_MSG.required);
+  });
+
+  test('must be a known, active party tagged for the stage, with an Inc No code', () => {
+    const at = (name, stage = 'Processing') =>
+      receiptFieldError({ ...valid, incoming_stage: stage, stage_party_name: name }, { line: fabric, party: party() });
+    expect(at('Vicky Mhatre')).toBeNull();
+    expect(at('vicky mhatre')).toBeNull();
+    expect(at('Nobody')).toBe(PARTY_MSG.notFound);
+    expect(at('Old Hands')).toBe('Old Hands is no longer active — pick another party');
+    expect(at('Mahakali creation')).toBe('Mahakali creation does not work at Processing');
+    expect(at('Alok Dying'))
+      .toBe('Alok Dying has no Inc No code — set one in Admin → Purchase Config → Stitching Parties');
+  });
+
+  test('the party an edited receipt already holds is not judged again, unless the stage moves', () => {
+    const body = { ...valid, stage_party_name: 'Old Hands' };
+    expect(receiptFieldError(body, { line: fabric, party: party({ stored: 'Old Hands' }) })).toBeNull();
+    expect(receiptFieldError(body, { line: fabric, party: party({ stored: 'Old Hands', stageMoved: true }) }))
+      .toBe('Old Hands is no longer active — pick another party');
+  });
+
+  test('only "required" is judged while the list is still loading', () => {
+    expect(receiptFieldError({ ...valid, stage_party_name: 'Nobody' }, { line: fabric })).toBeNull();
+  });
+
+  test('the dropdown offers active parties tagged for the stage, plus the one already held', () => {
+    expect(stagePartyOptions(parties, 'Processing').map(p => p.name)).toEqual(['Vicky Mhatre', 'Alok Dying']);
+    expect(stagePartyOptions(parties, 'Processing', 'Old Hands').map(p => p.name))
+      .toEqual(['Vicky Mhatre', 'Alok Dying', 'Old Hands']);
+    expect(stagePartyOptions(null, 'Processing', 'Gone Co').map(p => p.name)).toEqual(['Gone Co']);
+  });
+
+  test("the messages are the server's, verbatim", () => {
+    expect(PARTY_MSG.onlyAt).toBe('A Stage Party applies only at Processing, Stitching or Packing');
+    expect(PARTY_MSG.locked).toBe('This lot has challans out of it — change its Stage Party on the Stitching page');
   });
 });

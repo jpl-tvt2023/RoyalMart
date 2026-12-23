@@ -4,6 +4,19 @@ const { isValidDateString } = require('../utils/dateValidation');
 const { billNoError, billNoConflicts, isBillNoUniqueViolation } = require('../services/billNo');
 const { rtvQualifies, DN_DISPOSED } = require('../services/rtv.service');
 const { textRef } = require('./rtv.controller');
+const { holderCodeSql, incomingLabelSql, lotIncomingLabelSql } = require('../services/stitching.service');
+
+// The Incoming No as ROMS prints it (115) -- see holderCodeSql. `hp` is the
+// lot's Stage Party, `osp`/`ohp` the origin receipt's prefix and party.
+const RECEIPT_CODE_SQL = holderCodeSql('COALESCE(sp.stage, r.direct_stage)', 'sp.prefix', 'hp.inc_code');
+const ORIGIN_CODE_SQL = holderCodeSql('COALESCE(osp.stage, orr.direct_stage)', 'osp.prefix', 'ohp.inc_code');
+const ENTRY_LABEL_SQL = lotIncomingLabelSql({
+  src: "'entry'",
+  stage: 'e.stage',
+  holderCode: holderCodeSql('e.stage', 'sp.prefix', 'hp.inc_code'),
+  originCode: ORIGIN_CODE_SQL,
+  originLabel: incomingLabelSql(ORIGIN_CODE_SQL, 'orr.incoming_no'),
+});
 
 // The RAMS integration: Tally -> RAMS -> ROMS.
 //
@@ -72,6 +85,10 @@ const REFS = {
              COALESCE(r.unit_metric, l.unit_metric) AS unit_metric,
              r.received_qty, r.qty_in_metres, r.received_rate, r.bill_no,
              sp.prefix AS incoming_prefix, r.incoming_no,
+             -- The Incoming No as ROMS prints it (115): the Stage Party's code
+             -- or the warehouse's prefix, then the number -- SSW-21 and SVS-21
+             -- are two deliveries even when one vendor sent both.
+             ${incomingLabelSql(RECEIPT_CODE_SQL, 'r.incoming_no')} AS incoming_label,
              COALESCE(sp.stage, r.direct_stage) AS stage, w.name AS warehouse_name,
              CASE WHEN op.goes_to_stitching = 1 THEN 1 ELSE 0 END AS goes_to_stitching,
              r.created_at, r.updated_at`,
@@ -83,7 +100,8 @@ const REFS = {
            LEFT JOIN outbound_products op ON op.category = l.category AND op.item_name = l.item_name
              AND op.unit_metric = l.unit_metric
            LEFT JOIN stitching_prefixes sp ON sp.id = r.incoming_prefix_id
-           LEFT JOIN warehouses w ON w.id = COALESCE(sp.warehouse_id, r.warehouse_id)`,
+           LEFT JOIN warehouses w ON w.id = COALESCE(sp.warehouse_id, r.warehouse_id)
+           LEFT JOIN stitching_parties hp ON hp.name = r.stage_party_name COLLATE NOCASE`,
     where: "r.deleted_at IS NULL AND l.deleted_at IS NULL AND p.status <> 'Deleted'",
     order: 'r.id',
   },
@@ -98,6 +116,8 @@ const REFS = {
              CASE WHEN e.parent_receipt_id IS NOT NULL THEN 'receipt' ELSE 'entry' END AS parent_src,
              COALESCE(e.parent_receipt_id, e.parent_entry_id) AS parent_id,
              sp.prefix AS incoming_prefix, e.incoming_no, e.origin_receipt_id,
+             -- The lot's label (115): the holder's code ahead of the OG.
+             ${ENTRY_LABEL_SQL} AS incoming_label,
              p.id AS po_id, p.company_id, co.name AS company_name, p.vendor_id, v.name AS vendor_name,
              l.category, l.item_name, l.variant,
              e.sent_qty, e.sent_dozens, e.received_qty, e.received_dozens,
@@ -113,7 +133,10 @@ const REFS = {
            LEFT JOIN warehouses w ON w.id = sp.warehouse_id
            LEFT JOIN outbound_po_line_receipts pr ON pr.id = e.parent_receipt_id
            LEFT JOIN stitching_prefixes psp ON psp.id = pr.incoming_prefix_id
-           LEFT JOIN stitching_entries pe ON pe.id = e.parent_entry_id`,
+           LEFT JOIN stitching_entries pe ON pe.id = e.parent_entry_id
+           LEFT JOIN stitching_parties hp ON hp.name = e.stage_party_name COLLATE NOCASE
+           LEFT JOIN stitching_prefixes osp ON osp.id = orr.incoming_prefix_id
+           LEFT JOIN stitching_parties ohp ON ohp.name = orr.stage_party_name COLLATE NOCASE`,
     where: "e.deleted_at IS NULL AND e.write_off_reason IS NULL AND p.status <> 'Deleted'",
     order: 'e.id',
   },
