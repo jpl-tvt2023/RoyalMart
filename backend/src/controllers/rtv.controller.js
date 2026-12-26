@@ -4,7 +4,7 @@ const { userHasRole, userIsActive, INACTIVE_USER } = require('../services/userRo
 const { isValidDateString } = require('../utils/dateValidation');
 const { buildPagination, buildOrderBy } = require('./marketplacePO.controller');
 const {
-  RETURNED_TO_VENDOR, RTV_STATUSES, RTV_BOOKED, DN_DISPOSED, BLANK_STATUS, DELIVERED_VALUES, CN_RULES_ENFORCED,
+  RTV_STATUSES, RTV_BOOKED, DN_DISPOSED, BLANK_STATUS, DELIVERED_VALUES, CN_RULES_ENFORCED,
   QUALIFIES_SQL, DN_SQL, EFFECTIVE_STATUS_SQL, rtvQualifies, effectiveStatus,
 } = require('../services/rtv.service');
 
@@ -110,14 +110,8 @@ function buildWhere(query, { excludeVendor = false } = {}) {
     conditions.push(parts.length ? `(${parts.join(' OR ')})` : '1 = 0');
   }
 
-  // Short Qty: only shortfalls of at least N. A whole shipment returned to
-  // vendor has no shortfall to compare, so it shows either way. Absent, blank
-  // or 'all' is no filter.
-  const shortMin = Number(query.short_qty);
-  if (Number.isFinite(shortMin) && shortMin > 0) {
-    conditions.push(`(p.grn_status = '${RETURNED_TO_VENDOR}' OR COALESCE(p.discrepancy_qty, 0) >= ?)`);
-    args.push(shortMin);
-  }
+  // No Short Qty filter: shortfalls under RTV_MIN_DISCREPANCY_QTY never qualify
+  // (QUALIFIES_SQL), so there is nothing left for one to hide.
 
   if (query.city) { conditions.push('p.city = ?'); args.push(query.city); }
   if (query.inward_courier_id === 'unassigned') {

@@ -26,13 +26,14 @@ import { billsInLine } from '../../utils/bills';
 import { checkerOptionsFor } from '../../utils/checkers';
 import {
   RTV_STATUSES, RTV_BOOKED, DN_YES, DN_DISPOSED, BLANK_STATUS, DELIVERED_VALUES, STATUS_COLORS,
-  AFTER_STATUS, NOTE_MAX, RTV_SHORT_QTY_MIN, rtvRowError,
+  AFTER_STATUS, NOTE_MAX, RTV_MIN_DISCREPANCY_QTY, rtvRowError,
 } from '../../utils/rtv';
 
 // RTV — goods a marketplace sends back, tracked until they are back in the
 // warehouse or a credit note is in hand (migration 092). A PO lands here when
-// the GRN page marks it Returned to Vendor or records a discrepancy, and leaves
-// when that stops being true — its details are kept and come back with it.
+// the GRN page marks it Returned to Vendor or records a discrepancy of at least
+// RTV_MIN_DISCREPANCY_QTY, and leaves when that stops being true — its details
+// are kept and come back with it.
 //
 // Same shape as the GRN page it is fed from: vendor tabs, a filter panel, and a
 // grid edited in place, one Save per row.
@@ -50,16 +51,12 @@ const DEFAULT_STATUS_SELECTION = [RTV_BOOKED, DN_YES, BLANK_STATUS];
 const statusFilterLabel = (v) => (v === BLANK_STATUS ? 'Not set' : v);
 const NONE_SELECTED = '__none_selected__';
 
-// Short Qty: every row, or only shortfalls of RTV_SHORT_QTY_MIN or more (the
-// default, B147). Returned to Vendor rows show under either.
-const SHORT_QTY_ALL = 'all';
-
-// v3 of the filter shape: v1 opened with every status ticked, v2 had no Short
-// Qty. Bump the session key if it changes.
+// v4 of the filter shape: v1 opened with every status ticked, v2 had no Short
+// Qty, v3 had one (B147), v4 drops it again — under-30 shortfalls are no longer
+// captured at all (2026-12-27). Bump the session key if it changes.
 const defaultFilters = () => ({
   q: '',
   status: [...DEFAULT_STATUS_SELECTION],
-  short_qty: String(RTV_SHORT_QTY_MIN),
   city: '',
   inward_courier_id: '',
   cn_date_from: '',
@@ -105,7 +102,7 @@ export default function RTVList() {
 
   const [vendorTabs, setVendorTabs] = useState([]);
   const [vendorTab, setVendorTab] = useSessionState('rtv.vendorTab', 'Blinkit');
-  const [filters, setFilters] = useSessionState('rtv.filters.v3', defaultFilters);
+  const [filters, setFilters] = useSessionState('rtv.filters.v4', defaultFilters);
   const [sort, setSort] = useSessionState('rtv.sort', { key: 'rtv_no', dir: 'desc' });
   const [page, setPage] = useSessionState('rtv.page', 1);
   const [pageSize, setPageSize] = useState(() => loadPersistedPageSize('rtv', 25));
@@ -489,7 +486,7 @@ export default function RTVList() {
         <div>
           <h1 className="text-2xl font-bold text-[#003049]">RTV</h1>
           <p className="text-gray-500 text-sm">
-            {total} return{total !== 1 ? 's' : ''} · {vendorTab} — POs returned to vendor or short on the GRN page
+            {total} return{total !== 1 ? 's' : ''} · {vendorTab} — POs returned to vendor, or {RTV_MIN_DISCREPANCY_QTY}+ short, on the GRN page
           </p>
         </div>
         <Button variant="outline" onClick={downloadXLSX} loading={exporting}>
@@ -532,18 +529,6 @@ export default function RTVList() {
               allLabel="All statuses"
               labelOf={statusFilterLabel}
             />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1">Short Qty</label>
-            <select
-              value={filters.short_qty}
-              onChange={e => setFilter('short_qty', e.target.value)}
-              title="Returned to Vendor rows show under either option"
-              className={inputCls}
-            >
-              <option value={SHORT_QTY_ALL}>All</option>
-              <option value={String(RTV_SHORT_QTY_MIN)}>≥ {RTV_SHORT_QTY_MIN}</option>
-            </select>
           </div>
           <div>
             <label className="block text-xs font-medium text-gray-600 mb-1">City</label>

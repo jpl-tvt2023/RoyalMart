@@ -18,9 +18,10 @@ const listRtv = (query = {}) => A(request(app).get('/api/rtv')).query({ page_siz
 const patchRtv = (id, body) => A(request(app).patch(`/api/rtv/${id}`)).send(body);
 const rtvFor = async (poId, query = {}) => (await listRtv(query)).body.rows.find(r => r.po_id === poId);
 
-// A dispatched marketplace PO of 5 units, with a bill on it -- everything the
+// A dispatched marketplace PO of 40 units (room for a shortfall big enough to
+// be captured -- RTV_MIN_DISCREPANCY_QTY), with a bill on it -- everything the
 // RTV page reads off the Builty page is there to be read.
-async function shipped(vendor = 'Blinkit', qty = 5) {
+async function shipped(vendor = 'Blinkit', qty = 40) {
   const created = await A(request(app).post('/api/marketplace-pos')).send({
     vendor, vendor_po_id: `RTV-${uid()}`, po_date: '2026-09-01', city: 'Delhi',
     lines: [{ line_no: 1, item_code: 'ITEM-1', qty }],
@@ -37,8 +38,8 @@ async function shipped(vendor = 'Blinkit', qty = 5) {
 
 const returned = (poId) => patchSummary(poId, { grn_status: 'Returned to Vendor' });
 const short = (poId, dn = `DN${uid()}`) => patchSummary(poId, {
-  grn_status: 'Delivered - GRN Received', grn_date: '2026-09-05', grn_qty: 3,
-  grn_number: `GRN${uid()}`, discrepancy_qty: 2, discrepancy_number: dn,
+  grn_status: 'Delivered - GRN Received', grn_date: '2026-09-05', grn_qty: 5,
+  grn_number: `GRN${uid()}`, discrepancy_qty: 35, discrepancy_number: dn,
 });
 
 beforeAll(async () => {
@@ -67,7 +68,7 @@ describe('Which POs are on the RTV page', () => {
     const { rows: [po] } = await db.execute({ sql: 'SELECT * FROM marketplace_pos WHERE po_id = ?', args: [poId] });
     expect(row).toMatchObject({
       po_id: poId, outward_tracking_id: po.tracking_id, bill_no: po.bill_no, city: 'Delhi',
-      po_qty: 5, rtv_dn: null, status: null,
+      po_qty: 40, rtv_dn: null, status: null,
     });
     expect(row.outward_courier_name).toBeTruthy();
   });
@@ -77,6 +78,54 @@ describe('Which POs are on the RTV page', () => {
     expect((await short(poId, 'DN-777')).status).toBe(200);
     const row = await rtvFor(poId);
     expect(row).toMatchObject({ rtv_dn: 'DN-777', status: 'DN - Yes', stored_status: null });
+  });
+
+  const shortBy = (poId, qty) => patchSummary(poId, {
+    grn_status: 'Delivered - GRN Received', grn_date: '2026-09-05', grn_qty: 40 - qty,
+    grn_number: `GRN${uid()}`, discrepancy_qty: qty, discrepancy_number: `DN${uid()}`,
+  });
+  const counted = async (poId) => (await A(request(app).get('/api/rtv/counts-by-vendor'))
+    .query({ q: poId })).body.counts.Blinkit || 0;
+  const rtvRows = async (poId) => (await db.execute({
+    sql: 'SELECT id, rtv_no FROM rtv_returns WHERE po_id = ?', args: [poId],
+  })).rows;
+
+  test('a shortfall under 30 is not captured; 30 or more opens an RTV row', async () => {
+    const poId = await shipped();
+    expect((await shortBy(poId, 29)).status).toBe(200);
+    expect(await rtvRows(poId)).toHaveLength(0);
+    expect(await rtvFor(poId)).toBeUndefined();
+    expect(await counted(poId)).toBe(0);
+
+    expect((await shortBy(poId, 30)).status).toBe(200);
+    const [row] = await rtvRows(poId);
+    expect(row.rtv_no).toMatch(/^BR\d{3}$/);
+    expect(await rtvFor(poId)).toMatchObject({ rtv_no: row.rtv_no });
+    expect(await counted(poId)).toBe(1);
+  });
+
+  test('a row whose shortfall drops under 30 is hidden, not deleted, and comes back as it was', async () => {
+    const poId = await shipped();
+    await shortBy(poId, 35);
+    const before = await rtvFor(poId);
+    expect((await patchRtv(before.id, { inward_tracking_id: 'IN-TRK-30' })).status).toBe(200);
+
+    expect((await shortBy(poId, 10)).status).toBe(200);
+    expect(await rtvRows(poId)).toEqual([expect.objectContaining({ id: before.id, rtv_no: before.rtv_no })]);
+    expect(await rtvFor(poId)).toBeUndefined();
+    expect(await counted(poId)).toBe(0);
+    expect((await patchRtv(before.id, { inward_tracking_id: 'X' })).status).toBe(400);
+
+    await shortBy(poId, 30);
+    expect(await rtvFor(poId)).toMatchObject({ id: before.id, rtv_no: before.rtv_no, inward_tracking_id: 'IN-TRK-30' });
+  });
+
+  test('a shipment returned to vendor is listed whatever its discrepancy', async () => {
+    const poId = await shipped();
+    await returned(poId);
+    const { rows: [po] } = await db.execute({ sql: 'SELECT discrepancy_qty FROM marketplace_pos WHERE po_id = ?', args: [poId] });
+    expect(Number(po.discrepancy_qty || 0)).toBeLessThan(30);
+    expect(await rtvFor(poId)).toBeTruthy();
   });
 
   test('a PO that was neither stays off the page', async () => {
@@ -291,30 +340,18 @@ describe('Filtering the RTV page', () => {
     expect(counts.body.counts.Blinkit).toBe(listed.body.total);
   });
 
-  test('by short qty: at least N, Returned to Vendor always shown, all/absent unfiltered', async () => {
-    const big = await shipped('Blinkit', 40);
-    const bigShort = await patchSummary(big, {
-      grn_status: 'Delivered - GRN Received', grn_date: '2026-09-05', grn_qty: 10,
-      grn_number: `GRN${uid()}`, discrepancy_qty: 30, discrepancy_number: `DN${uid()}`,
-    });
-    expect(bigShort.status).toBe(200);
-    const small = await shipped();
-    await short(small);
+  // The Short Qty view filter (B147) gave way to the >= 30 rule on 2026-12-27.
+  // A leftover short_qty from an old saved filter must not narrow anything.
+  test('short_qty is no longer a filter', async () => {
+    const big = await shipped();
+    await short(big);
     const back = await shipped();
     await returned(back);
 
     const ids = async (query) => (await listRtv({ vendor: 'Blinkit', status: '', ...query })).body.rows.map(r => r.po_id);
-    const filtered = await ids({ short_qty: '30' });
-    expect(filtered).toEqual(expect.arrayContaining([big, back]));
-    expect(filtered).not.toContain(small);
-    expect(await ids({ short_qty: '31' })).not.toContain(big);
-    for (const q of [{ short_qty: 'all' }, {}]) {
-      expect(await ids(q)).toEqual(expect.arrayContaining([big, small, back]));
-    }
-
-    const counts = await A(request(app).get('/api/rtv/counts-by-vendor')).query({ short_qty: '30' });
-    const listed = await listRtv({ vendor: 'Blinkit', short_qty: '30' });
-    expect(counts.body.counts.Blinkit).toBe(listed.body.total);
+    const all = await ids({});
+    expect(all).toEqual(expect.arrayContaining([big, back]));
+    expect(await ids({ short_qty: '1000' })).toEqual(all);
   });
 });
 
