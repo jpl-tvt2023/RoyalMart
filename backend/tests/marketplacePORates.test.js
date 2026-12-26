@@ -31,7 +31,7 @@ const MONEY = /rate|gst|tax|price|amount|73\.4973|157\.14/i;
 beforeAll(async () => {
   savedToken = process.env.INTEGRATION_TOKEN;
   process.env.INTEGRATION_TOKEN = TOKEN;
-  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
+  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin24' });
   token = login.body.accessToken;
   await db.execute("INSERT OR IGNORE INTO vendors (name, is_active, has_parser) VALUES ('Blinkit', 1, 1)");
 });
