@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import * as XLSX from 'xlsx';
-import { ArrowUp, ArrowDown, ArrowUpDown, Download, Save, X } from 'lucide-react';
+import { ArrowUp, ArrowDown, ArrowUpDown, Download, Plus, Save, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import AppShell from '../../components/layout/AppShell';
 import Button from '../../components/ui/Button';
@@ -15,7 +15,7 @@ import { listCouriers } from '../../api/couriers.api';
 import { listPartyNames } from '../../api/marketplacePO.api';
 import PartyNameInput from '../../components/ui/PartyNameInput';
 import { formatDateTime } from '../../utils/formatters';
-import { isValidDateString } from '../../utils/dateValidation';
+import { BILLS_MAX, billRows, joinBills, billsToSave, billsInLine } from '../../utils/bills';
 import { sortByText } from '../../utils/sort';
 import { usesPickupDate } from '../../utils/pickupDate';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
@@ -202,16 +202,9 @@ export default function BuiltyList() {
     // properties are present, so posting untouched ones would overwrite them.
     const payload = {};
     if (touchesBill) {
-      const billNo = (('bill_no' in e ? e.bill_no : po.bill_no) ?? '').trim();
-      const billDate = ('bill_date' in e ? e.bill_date : po.bill_date) ?? '';
-      if (billNo !== '' && !billDate) {
-        return toast.error('Bill date is required when setting a bill no');
-      }
-      if (billDate && !isValidDateString(billDate)) {
-        return toast.error('Bill date has an invalid year');
-      }
-      payload.bill_no = billNo === '' ? null : billNo;
-      payload.bill_date = billNo === '' ? null : billDate;
+      const { values, error } = billsToSave(billRows(valueOf(po, 'bill_no'), valueOf(po, 'bill_date')));
+      if (error) return toast.error(error);
+      Object.assign(payload, values);
     }
     if (touchesParty) {
       const partyName = (e.party_name ?? '').trim();
@@ -229,7 +222,9 @@ export default function BuiltyList() {
     } catch (err) {
       const data = err.response?.data;
       if (err.response?.status === 409 && data?.error === 'bill_no_duplicate') {
-        setConflict({ po, billNo: payload.bill_no, rows: data.conflicts || [] });
+        const rows = data.conflicts || [];
+        const taken = [...new Set(rows.map(c => c.bill).filter(Boolean))];
+        setConflict({ po, billNo: taken.join(', ') || billsInLine(payload.bill_no), rows });
       } else if (err.response?.status === 400) {
         toast.error(data?.message || 'Invalid bill no');
       } else {
@@ -253,6 +248,7 @@ export default function BuiltyList() {
       const headers = COLUMNS.map(c => c.label);
       const data = rows.map(r => COLUMNS.map(c => {
         const v = r[c.key];
+        if (c.key === 'bill_no' || c.key === 'bill_date') return billsInLine(v);
         return v == null ? '' : v;
       }));
       const ws = XLSX.utils.aoa_to_sheet([headers, ...data]);
@@ -357,8 +353,11 @@ export default function BuiltyList() {
                 ))
               ) : items.map(po => {
                 const dirty = isDirty(po);
-                const editBillNo = valueOf(po, 'bill_no') ?? '';
-                const editBillDate = valueOf(po, 'bill_date') ?? '';
+                // One line per bill, the same lines in both columns.
+                const bills = billRows(valueOf(po, 'bill_no'), valueOf(po, 'bill_date'));
+                const setBills = (rows) => setEdit(po.po_id, joinBills(rows));
+                const setBill = (i, patch) => setBills(bills.map((b, j) => (j === i ? { ...b, ...patch } : b)));
+                const billLabel = (what, i) => `${what}${bills.length > 1 ? ` ${i + 1}` : ''} of ${po.po_id}`;
                 const onKey = onCellKeyDown(po.po_id);
                 return (
                   <tr key={po.po_id} className={`border-b border-gray-100 ${dirty ? DIRTY_ROW : 'hover:bg-gray-50'}`}>
@@ -401,17 +400,34 @@ export default function BuiltyList() {
                           return (
                             <td key={col.key} className="px-3 py-2">
                               {canEdit ? (
-                                <input
-                                  type="text"
-                                  value={editBillNo}
-                                  onChange={e => setEdit(po.po_id, { bill_no: e.target.value })}
-                                  onKeyDown={onKey}
-                                  placeholder="—"
-                                  pattern="[A-Za-z0-9\-]*"
-                                  className={`${cellCls} font-mono`}
-                                />
+                                <div className="space-y-1">
+                                  {bills.map((b, i) => (
+                                    <div key={i} className="flex items-center gap-1">
+                                      <input
+                                        type="text"
+                                        value={b.no}
+                                        onChange={e => setBill(i, { no: e.target.value })}
+                                        onKeyDown={onKey}
+                                        placeholder="—"
+                                        aria-label={billLabel('Bill no', i)}
+                                        className={`${cellCls} font-mono min-w-[9.5rem]`}
+                                      />
+                                      {bills.length > 1 && (
+                                        <button type="button" onClick={() => setBills(bills.filter((_, j) => j !== i))} title="Remove this bill" aria-label={`Remove ${billLabel('bill', i)}`} className="p-1 rounded text-gray-400 hover:bg-gray-100 hover:text-gray-700">
+                                          <X size={14} />
+                                        </button>
+                                      )}
+                                      {i === bills.length - 1 && bills.length < BILLS_MAX && (
+                                        <button type="button" onClick={() => setBills([...bills, { no: '', date: '' }])} disabled={!b.no.trim()} title="Add another bill to this PO" aria-label={`Add another bill to ${po.po_id}`} className="p-1 rounded text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-30 disabled:hover:bg-transparent">
+                                          <Plus size={14} />
+                                        </button>
+                                      )}
+                                      {i < bills.length - 1 && bills.length < BILLS_MAX && <span className="w-[22px] shrink-0" />}
+                                    </div>
+                                  ))}
+                                </div>
                               ) : (
-                                <span className="text-gray-700 font-mono">{po.bill_no || '—'}</span>
+                                <span className="text-gray-700 font-mono whitespace-pre">{po.bill_no || '—'}</span>
                               )}
                             </td>
                           );
@@ -419,15 +435,21 @@ export default function BuiltyList() {
                           return (
                             <td key={col.key} className="px-3 py-2">
                               {canEdit ? (
-                                <input
-                                  type="date"
-                                  value={editBillDate}
-                                  onChange={e => setEdit(po.po_id, { bill_date: e.target.value })}
-                                  onKeyDown={onKey}
-                                  className={cellCls}
-                                />
+                                <div className="space-y-1">
+                                  {bills.map((b, i) => (
+                                    <input
+                                      key={i}
+                                      type="date"
+                                      value={b.date}
+                                      onChange={e => setBill(i, { date: e.target.value })}
+                                      onKeyDown={onKey}
+                                      aria-label={billLabel('Bill date', i)}
+                                      className={cellCls}
+                                    />
+                                  ))}
+                                </div>
                               ) : (
-                                <span className="text-gray-700">{po.bill_date || '—'}</span>
+                                <span className="text-gray-700 whitespace-pre">{po.bill_date || '—'}</span>
                               )}
                             </td>
                           );

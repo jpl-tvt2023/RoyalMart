@@ -4,7 +4,9 @@ const { userHasRole, userIsActive, INACTIVE_USER } = require('../services/userRo
 const { isValidDateString } = require('../utils/dateValidation');
 const { ensureRtvRow } = require('./rtv.controller');
 const { QUALIFIES_SQL: RTV_QUALIFIES_SQL, rtvQualifies } = require('../services/rtv.service');
-const { billNoError, billNoConflicts, isBillNoUniqueViolation } = require('../services/billNo');
+const {
+  storedBills, billsText, billNoError, billDateError, billNoConflicts, isBillNoUniqueViolation,
+} = require('../services/billNo');
 const { holds } = require('../services/permissions');
 
 const ORDER_SUMMARY_FIELDS = [
@@ -412,21 +414,20 @@ async function updateOne(req, res, next) {
 
     let nextBox = current.box;
 
+    // One bill no, or one per line for a PO billed on several invoices.
     let nextBillNo = current.bill_no;
+    const billNoTaken = (dup) => res.status(409).json({
+      error: 'bill_no_duplicate',
+      message: `Bill no "${dup[0]?.bill || billsText(nextBillNo)}" is already used on PO ${dup[0]?.po_id || 'another PO'}`,
+      conflicts: dup,
+    });
     if (has('bill_no')) {
-      const b = req.body.bill_no;
-      nextBillNo = (b == null || String(b).trim() === '') ? null : String(b).trim();
+      nextBillNo = storedBills(req.body.bill_no);
       const formatError = nextBillNo && billNoError(nextBillNo);
       if (formatError) return res.status(400).json({ message: formatError });
       if (nextBillNo && nextBillNo !== current.bill_no) {
         const dup = await billNoConflicts(db, nextBillNo, poId);
-        if (dup.length) {
-          return res.status(409).json({
-            error: 'bill_no_duplicate',
-            message: `Bill no "${nextBillNo}" is already used on PO ${dup[0].po_id}`,
-            conflicts: dup,
-          });
-        }
+        if (dup.length) return billNoTaken(dup);
       }
     }
 
@@ -486,7 +487,10 @@ async function updateOne(req, res, next) {
     };
 
     try {
-      if (has('bill_date')) nextBillDate = parseDateField(req.body.bill_date, 'bill_date');
+      if (has('bill_date')) {
+        nextBillDate = storedBills(req.body.bill_date);
+        if (nextBillDate) nextBillDate.split('\n').forEach((d) => parseDateField(d, 'bill_date'));
+      }
       if (has('appointment_date')) nextAppointmentDate = parseDateField(req.body.appointment_date, 'appointment_date');
       if (has('asn')) {
         const a = req.body.asn;
@@ -539,10 +543,10 @@ async function updateOne(req, res, next) {
     // saves from other pages (e.g. Order Summary) that never touch bill_no/bill_date
     // aren't rejected because of an existing bill_no in the DB.
     if (has('bill_no') || has('bill_date')) {
-      // Bill date is mandatory whenever a bill no is set (new or existing value).
-      if (nextBillNo && !nextBillDate) {
-        return res.status(400).json({ message: 'Bill date is required when setting a bill no' });
-      }
+      // Bill date is mandatory whenever a bill no is set (new or existing
+      // value), one for each bill.
+      const dateError = nextBillNo && billDateError(nextBillNo, nextBillDate);
+      if (dateError) return res.status(400).json({ message: dateError });
       // Clearing the bill no clears its date too.
       if (!nextBillNo) nextBillDate = null;
     }
@@ -598,6 +602,15 @@ async function updateOne(req, res, next) {
 
     const tx = await db.transaction('write');
     try {
+      // Asked again now that no other save can come in between: the UNIQUE
+      // index can't see one number among several.
+      if (nextBillNo && nextBillNo !== current.bill_no) {
+        const dup = await billNoConflicts(tx, nextBillNo, poId);
+        if (dup.length) {
+          await tx.rollback();
+          return billNoTaken(dup);
+        }
+      }
       await tx.execute({
         sql: `UPDATE marketplace_pos
               SET office_poc = ?, warehouse_poc = ?, status = ?, dispatch_date = ?,
@@ -635,7 +648,7 @@ async function updateOne(req, res, next) {
         client: tx,
         userId: req.user.id,
         actionType: 'ORDER_SUMMARY_UPDATE',
-        description: `Order Summary update on ${poId}: status=${nextStatus}, dispatch_date=${nextDispatchDate || '—'}, office_poc=${officePoc || '—'}, warehouse_poc=${warehousePoc || '—'}, courier_id=${nextCourierId || '—'}, tracking_id=${nextTrackingId || '—'}, box=${nextBox == null ? '—' : nextBox}, bill_no=${nextBillNo || '—'}, bill_date=${nextBillDate || '—'}, appointment_date=${nextAppointmentDate || '—'}, asn=${nextAsn || '—'}, appointment_id=${nextAppointmentId || '—'}, grn_status=${nextGrnStatus || '—'}, grn_date=${nextGrnDate || '—'}, grn_qty=${nextGrnQty == null ? '—' : nextGrnQty}, grn_number=${nextGrnNumber || '—'}, discrepancy_qty=${nextDiscrepancyQty == null ? '—' : nextDiscrepancyQty}, discrepancy_number=${nextDiscrepancyNumber || '—'}, note=${nextNote ? '"' + nextNote.slice(0, 60) + (nextNote.length > 60 ? '…' : '') + '"' : '—'}, delivery_code=${nextDeliveryCode || '—'}${trackingDuplicateConfirmed ? ' (duplicate tracking ID confirmed)' : ''}`,
+        description: `Order Summary update on ${poId}: status=${nextStatus}, dispatch_date=${nextDispatchDate || '—'}, office_poc=${officePoc || '—'}, warehouse_poc=${warehousePoc || '—'}, courier_id=${nextCourierId || '—'}, tracking_id=${nextTrackingId || '—'}, box=${nextBox == null ? '—' : nextBox}, bill_no=${billsText(nextBillNo) || '—'}, bill_date=${billsText(nextBillDate) || '—'}, appointment_date=${nextAppointmentDate || '—'}, asn=${nextAsn || '—'}, appointment_id=${nextAppointmentId || '—'}, grn_status=${nextGrnStatus || '—'}, grn_date=${nextGrnDate || '—'}, grn_qty=${nextGrnQty == null ? '—' : nextGrnQty}, grn_number=${nextGrnNumber || '—'}, discrepancy_qty=${nextDiscrepancyQty == null ? '—' : nextDiscrepancyQty}, discrepancy_number=${nextDiscrepancyNumber || '—'}, note=${nextNote ? '"' + nextNote.slice(0, 60) + (nextNote.length > 60 ? '…' : '') + '"' : '—'}, delivery_code=${nextDeliveryCode || '—'}${trackingDuplicateConfirmed ? ' (duplicate tracking ID confirmed)' : ''}`,
         entityType: 'marketplace_po',
         entityRef: poId,
         changes,
@@ -647,14 +660,7 @@ async function updateOne(req, res, next) {
       // Safety net for races: the pre-check above can miss a bill_no grabbed by a
       // concurrent save, in which case the UNIQUE index rejects the UPDATE. Surface
       // it as the same 409 the pre-check returns instead of a 500.
-      if (isBillNoUniqueViolation(e)) {
-        const dup = await billNoConflicts(db, nextBillNo, poId);
-        return res.status(409).json({
-          error: 'bill_no_duplicate',
-          message: `Bill no "${nextBillNo}" is already used on PO ${dup[0]?.po_id || 'another PO'}`,
-          conflicts: dup,
-        });
-      }
+      if (isBillNoUniqueViolation(e)) return billNoTaken(await billNoConflicts(db, nextBillNo, poId));
       throw e;
     }
   } catch (err) { next(err); }
