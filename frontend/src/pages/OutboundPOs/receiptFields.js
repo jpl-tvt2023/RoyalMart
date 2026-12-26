@@ -11,6 +11,7 @@ import {
   umKind, countsInDozens, derivedDozens, convertQty, receiptHasMetres, receiptStageBlockReason,
   warehouseTabKey, warehouseIdOfTab, RATE_STAGES, isRateStage, noIncCodeMessage,
 } from '../../utils/stitching';
+import { round3 } from '../../utils/formatters';
 
 // Twins of INCOMING_NO_MAX and INCOMING_NO_RE in
 // backend/src/controllers/outboundPOs.controller.js, keep them in step. The
@@ -249,9 +250,9 @@ export { metresPerDozen };
 
 // What is still due on a line: ordered, less what has arrived, less what has
 // been written off as never coming. The number a delivery is measured against,
-// and the same arithmetic the detail page's Pending column uses.
+// and the Pending column on both the PO list and the detail page.
 export const outstandingOf = (line) =>
-  Math.max(0, Number(line?.qty || 0) - Number(line?.received || 0) - Number(line?.short || 0));
+  round3(Math.max(0, Number(line?.qty || 0) - Number(line?.received || 0) - Number(line?.short || 0)));
 
 // What this delivery is over or under by. Negative is short, positive is over,
 // and null while the user has typed nothing. Pass the LINE-unit figure

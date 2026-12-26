@@ -30,6 +30,14 @@ export function formatTimestamp(dateStr) {
   }).replace(/\b(am|pm)\b/i, (m) => m.toUpperCase());
 }
 
+// At most 3 decimal places, for a figure worked out in the browser: 300 - 299.67
+// comes to 0.3299999999999841 in floating point. Returns a number, not text, so
+// trailing zeros drop and an Excel cell stays numeric. A blank stays blank.
+export function round3(v) {
+  if (v === null || v === undefined || v === '') return v;
+  return Math.round(Number(v) * 1000) / 1000;
+}
+
 export function formatQty(qty) {
   if (qty === null || qty === undefined) return '0';
   return parseInt(qty).toLocaleString('en-IN');

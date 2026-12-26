@@ -115,6 +115,19 @@ describe('outstandingOf', () => {
   test('never goes negative on an over delivery', () => {
     expect(outstandingOf({ qty: 100, received: 120, short: 0 })).toBe(0);
   });
+
+  // Figures off PO 005, which the list printed as 0.3299999999999841 and so on.
+  test('carries no floating point tail', () => {
+    expect(outstandingOf({ qty: 300, received: 299.67, short: 0 })).toBe(0.33);
+    expect(outstandingOf({ qty: 1000, received: 999.83, short: 0 })).toBe(0.17);
+    expect(outstandingOf({ qty: 200, received: 199.34, short: 0 })).toBe(0.66);
+    expect(outstandingOf({ qty: 200, received: 197.09, short: 0 })).toBe(2.91);
+    expect(outstandingOf({ qty: 0.3, received: 0.1, short: 0.2 })).toBe(0);
+  });
+
+  test('keeps up to 3 decimal places', () => {
+    expect(outstandingOf({ qty: 10, received: 9.875, short: 0 })).toBe(0.125);
+  });
 });
 
 describe('qtyDifference', () => {
