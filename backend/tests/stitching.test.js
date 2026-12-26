@@ -220,7 +220,7 @@ const findLot = (rows, src, id) => rows.find(r => r.src === src && r.id === id);
 
 beforeAll(async () => {
   const login = await request(app).post('/api/auth/login')
-    .send({ username: 'admin', password: 'RoyalMart#Admin' });
+    .send({ username: 'admin', password: 'RoyalMart#Admin24' });
   token = login.body.accessToken;
   warehousePocId = login.body.user.id;
 

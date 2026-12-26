@@ -54,7 +54,7 @@ let savedToken;
 beforeAll(async () => {
   savedToken = process.env.INTEGRATION_TOKEN;
   process.env.INTEGRATION_TOKEN = TOKEN;
-  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
+  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin24' });
   token = login.body.accessToken;
   await db.execute("INSERT OR IGNORE INTO vendors (name, is_active, has_parser) VALUES ('Blinkit', 1, 1)");
   const c = await A(request(app).post('/api/couriers')).send({ name: `Courier ${uid()}` });
@@ -262,7 +262,7 @@ describe('GET /api/integration/refs: purchase receipts and challans', () => {
   });
 
   beforeAll(async () => {
-    const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
+    const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin24' });
     adminId = login.body.user.id;
     // A receipt that is checked over at a warehouse names a Warehouse POC.
     await db.execute({ sql: "INSERT OR IGNORE INTO user_roles (user_id, role) VALUES (?, 'Warehouse_POC')", args: [adminId] });

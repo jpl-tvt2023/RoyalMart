@@ -110,7 +110,7 @@ async function marketplacePo(status, lines) {
 }
 
 beforeAll(async () => {
-  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
+  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin24' });
   adminToken = login.body.accessToken;
   adminId = login.body.user.id;
 
