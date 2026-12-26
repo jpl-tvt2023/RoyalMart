@@ -5,7 +5,7 @@ describe('Auth — login flow', () => {
   test('POST /api/auth/login — valid seeded admin returns token + user', async () => {
     const res = await request(app)
       .post('/api/auth/login')
-      .send({ username: 'admin', password: 'RoyalMart#Admin' });
+      .send({ username: 'admin', password: 'RoyalMart#Admin24' });
 
     expect(res.status).toBe(200);
     expect(res.body).toHaveProperty('accessToken');

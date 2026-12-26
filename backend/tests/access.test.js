@@ -53,7 +53,7 @@ async function openPo() {
 }
 
 beforeAll(async () => {
-  adminToken = (await login('admin', 'RoyalMart#Admin')).body.accessToken;
+  adminToken = (await login('admin', 'RoyalMart#Admin24')).body.accessToken;
   await db.execute({ sql: "INSERT OR IGNORE INTO vendors (name, is_active, has_parser) VALUES ('Zepto', 1, 1)", args: [] });
 });
 

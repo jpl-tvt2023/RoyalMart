@@ -179,7 +179,7 @@ const summaryRow = (body, articleId, floorId) => body.rows.find((r) => r.article
 const valueRow = (body, articleId) => body.rows.find((r) => r.warehouse_id === null && r.article_id === articleId);
 
 beforeAll(async () => {
-  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
+  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin24' });
   adminToken = login.body.accessToken;
   fx.adminId = Number(login.body.user.id);
 

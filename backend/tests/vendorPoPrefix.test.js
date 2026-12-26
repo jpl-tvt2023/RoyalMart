@@ -39,7 +39,7 @@ async function returnedRtvNo(vendor) {
 }
 
 beforeAll(async () => {
-  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
+  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin24' });
   token = login.body.accessToken;
   const c = await A(request(app).post('/api/couriers')).send({ name: `Courier ${uid()}` });
   courierId = c.body.id;

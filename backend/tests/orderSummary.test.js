@@ -25,7 +25,7 @@ const appointmentOf = async (poId) => (await db.execute({
 })).rows[0];
 
 beforeAll(async () => {
-  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
+  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin24' });
   token = login.body.accessToken;
   for (const v of ['Zepto', 'Blinkit', 'Now']) {
     await db.execute({ sql: 'INSERT OR IGNORE INTO vendors (name, is_active, has_parser) VALUES (?, 1, 1)', args: [v] });

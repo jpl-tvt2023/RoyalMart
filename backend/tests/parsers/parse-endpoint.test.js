@@ -18,7 +18,7 @@ const MYNTRA_01 = path.join(SAMPLES, 'Myntra', 'STNROMXMYNT121126-01_2026-11-204
 async function adminToken() {
   const res = await request(app)
     .post('/api/auth/login')
-    .send({ username: 'admin', password: 'RoyalMart#Admin' });
+    .send({ username: 'admin', password: 'RoyalMart#Admin24' });
   expect(res.status).toBe(200);
   return res.body.accessToken;
 }

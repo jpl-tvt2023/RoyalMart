@@ -77,7 +77,7 @@ const printsOf = async (batchId) => (await db.execute({
 const insertId = async (sql, args) => Number((await db.execute({ sql, args })).rows[0].id);
 
 beforeAll(async () => {
-  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
+  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin24' });
   adminToken = login.body.accessToken;
   fx.adminId = Number(login.body.user.id);
   fx.adminName = login.body.user.name;

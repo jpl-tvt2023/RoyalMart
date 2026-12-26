@@ -80,7 +80,7 @@ const valueRow = (body, warehouseId, articleId) => body.rows.find((r) => r.wareh
 const warehouseOf = (body, warehouseId) => body.warehouses.find((w) => w.warehouse_id === warehouseId);
 
 beforeAll(async () => {
-  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
+  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin24' });
   adminToken = login.body.accessToken;
 
   const empUser = `sv-emp-${uid()}`;
