@@ -91,6 +91,73 @@ describe("Builty Bill No keeps Tally's format", () => {
   });
 });
 
+// A PO billed on several invoices: one bill no per line, each with its date.
+describe('Builty: several bills on one PO', () => {
+  const list = async (query) => (await A(request(app).get('/api/order-summary')).query({ page_size: 'all', ...query })).body.rows;
+
+  test('a person can enter both, find the PO by either, and go back to one', async () => {
+    const [a, b] = [`${nextSerial()}/RM/26-27`, `${nextSerial()}/RM/26-27`];
+    const poId = await shipped({ bill: a });
+    // Windows line ends, spaces and an empty line don't matter.
+    const saved = await patchSummary(poId, { bill_no: `${a}\r\n ${b} \n`, bill_date: '2026-09-02\r\n2026-09-09\n' });
+    expect(saved.status).toBe(200);
+    expect(await poRow(poId)).toMatchObject({ bill_no: `${a}\n${b}`, bill_date: '2026-09-02\n2026-09-09' });
+    for (const bill of [a, b]) expect((await list({ bill_no: bill })).map((r) => r.po_id)).toEqual([poId]);
+    const audit = await lastAudit('ORDER_SUMMARY_UPDATE', 'entity_ref', poId);
+    expect(audit.description).toContain(`bill_no=${a}, ${b}, bill_date=2026-09-02, 2026-09-09`);
+
+    // Saving something else leaves the bills alone.
+    expect((await patchSummary(poId, { note: 'two bills' })).status).toBe(200);
+    expect((await poRow(poId)).bill_no).toBe(`${a}\n${b}`);
+
+    expect((await patchSummary(poId, { bill_no: b, bill_date: '2026-09-09' })).status).toBe(200);
+    expect(await poRow(poId)).toMatchObject({ bill_no: b, bill_date: '2026-09-09' });
+    expect((await patchSummary(poId, { bill_no: null, bill_date: null })).status).toBe(200);
+    expect(await poRow(poId)).toMatchObject({ bill_no: null, bill_date: null });
+  });
+
+  test('each number stays on one PO, whichever line it is on', async () => {
+    const [a, b, c] = [1, 2, 3].map(() => `${nextSerial()}/RM/26-27`);
+    const poId = await shipped();
+    expect((await patchSummary(poId, { bill_no: `${a}\n${b}`, bill_date: '2026-09-02\n2026-09-09' })).status).toBe(200);
+    const other = await shipped();
+    for (const [bill_no, bill_date] of [[b, '2026-09-09'], [`${c}\n${a}`, '2026-09-02\n2026-09-02']]) {
+      const res = await patchSummary(other, { bill_no, bill_date });
+      const taken = bill_no === b ? b : a;
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ error: 'bill_no_duplicate', message: `Bill no "${taken}" is already used on PO ${poId}`, conflicts: [{ po_id: poId, bill: taken }] });
+    }
+    // Part of a number is not the number.
+    const part = b.slice(1);
+    expect((await patchSummary(other, { bill_no: part, bill_date: '2026-09-02' })).status).toBe(200);
+    // Its own bills are no conflict when the PO is saved with one more.
+    expect((await patchSummary(poId, { bill_no: `${a}\n${b}\n${c}`, bill_date: '2026-09-02\n2026-09-09\n2026-09-10' })).status).toBe(200);
+  });
+
+  test('two saves at the same moment cannot both take the number', async () => {
+    const [a, b] = [`${nextSerial()}/RM/26-27`, `${nextSerial()}/RM/26-27`];
+    const [one1, two] = [await shipped(), await shipped()];
+    const res = await Promise.all([
+      patchSummary(one1, { bill_no: b, bill_date: '2026-09-09' }),
+      patchSummary(two, { bill_no: `${a}\n${b}`, bill_date: '2026-09-02\n2026-09-09' }),
+    ]);
+    expect(res.filter((r) => r.status === 200).length).toBeLessThanOrEqual(1);
+    const held = [await poRow(one1), await poRow(two)].filter((r) => String(r.bill_no || '').split('\n').includes(b));
+    expect(held.length).toBeLessThanOrEqual(1);
+  });
+
+  test('every bill needs its own date', async () => {
+    const [a, b] = [`${nextSerial()}/RM/26-27`, `${nextSerial()}/RM/26-27`];
+    const poId = await shipped();
+    const refused = async (body) => { const r = await patchSummary(poId, body); expect(r.status).toBe(400); return r.body.message; };
+    expect(await refused({ bill_no: `${a}\n${b}`, bill_date: '2026-09-02' })).toBe('Each bill no needs its own bill date (2 bill nos, 1 date)');
+    expect(await refused({ bill_no: `${a}\n${b}` })).toBe('Bill date is required when setting a bill no');
+    expect(await refused({ bill_no: `${a}\n${b}`, bill_date: '2026-09-02\n09-09-2026' })).toBe('Invalid bill_date format (expected YYYY-MM-DD)');
+    expect(await refused({ bill_no: `${a}\n${a}`, bill_date: '2026-09-02\n2026-09-09' })).toBe(`Bill no "${a}" is entered twice`);
+    expect((await poRow(poId)).bill_no).toBeNull();
+  });
+});
+
 describe('the tally-sync system user', () => {
   test('exists, as an Employee', async () => {
     const { rows } = await db.execute({ sql: 'SELECT role FROM user_roles WHERE user_id = ?', args: [tallySyncId] });
@@ -364,6 +431,48 @@ describe('auto-fill: Builty Bill No', () => {
     ]);
     expect(res.body).toMatchObject({ applied: 0, rejected: 5 });
     expect((await poRow(poId)).bill_no).toBeNull();
+  });
+
+  test('a PO billed on two invoices takes both, one per line, each with its date', async () => {
+    const joined = `${nextSerial()}/RM/26-27A-${nextSerial()}/RM/26-27B`; // how staff got two into one field
+    const poId = await shipped({ bill: joined });
+    const bills = [`${nextSerial()}/RM/26-27`, `${nextSerial()}/RM/26-27`];
+    const item = { target: 'bill', po_id: poId, value: bills.join('\n'), date: '2026-10-12\n2026-10-19', expected: joined };
+    expect((await autofill([item], { dry_run: true })).body.results[0]).toMatchObject({ result: 'would_apply', new: bills.join('\n') });
+    expect(await one(item)).toMatchObject({ result: 'applied', old: joined, new: bills.join('\n') });
+    expect(await poRow(poId)).toMatchObject({ bill_no: bills.join('\n'), bill_date: '2026-10-12\n2026-10-19' });
+    const audit = await lastAudit('ORDER_SUMMARY_AUTOFILL', 'entity_ref', poId);
+    expect(audit.description).toBe(`Tally Sync set bill no on ${poId}: ${joined} → ${bills.join(', ')} (2026-10-12, 2026-10-19)`);
+
+    // Sent again it is already so, and RAMS reads back exactly what it wrote.
+    expect(await one({ ...item, expected: bills.join('\n') })).toMatchObject({ result: 'skipped', reason: 'Already set' });
+    // Going back to one compares with both.
+    expect((await one({ ...item, value: bills[0], date: '2026-10-12', expected: 'something else' })).reason)
+      .toBe(`Bill no is now "${bills.join(', ')}", not "something else" as RAMS read it — left for a person`);
+    expect(await one({ ...item, value: bills[0], date: '2026-10-12', expected: bills.join('\n') })).toMatchObject({ result: 'applied' });
+    expect(await poRow(poId)).toMatchObject({ bill_no: bills[0], bill_date: '2026-10-12' });
+  });
+
+  test('each of several bills must be free, well formed and dated', async () => {
+    const [a, b, c] = [1, 2, 3].map(() => `${nextSerial()}/RM/26-27`);
+    const holder = await shipped({ bill: b });
+    const poId = await shipped();
+    const send = (value, date) => one({ target: 'bill', po_id: poId, value, date, expected: null });
+    expect((await send(`${a}\n${b}`, '2026-10-12\n2026-10-19')).reason).toBe(`Bill no "${b}" is already used on PO ${holder}`);
+    expect((await send(`${a}\n${c}`, '2026-10-12')).reason).toBe('Each bill no needs its own bill date (2 bill nos, 1 date)');
+    expect((await send(a, '2026-10-12\n2026-10-19')).reason).toBe('Each bill no needs its own bill date (1 bill no, 2 dates)');
+    expect((await send(`${a}\n${c}`, '2026-10-12\n19-10-2026')).reason).toBe('date must be a valid YYYY-MM-DD date');
+    expect((await send(`${a}\n607 RM`, '2026-10-12\n2026-10-19')).reason).toBe('Bill no may contain only letters, digits, dashes and slashes');
+    expect((await send(`${a}\n${a}`, '2026-10-12\n2026-10-19')).reason).toBe(`Bill no "${a}" is entered twice`);
+    const eleven = Array.from({ length: 11 }, () => `${nextSerial()}/RM/26-27`).join('\n');
+    expect((await send(eleven, Array(11).fill('2026-10-12').join('\n'))).reason).toBe('A PO takes at most 10 bill nos');
+    expect((await poRow(poId)).bill_no).toBeNull();
+
+    // And one of several is no longer free for another PO.
+    expect((await send(`${a}\n${c}`, '2026-10-12\n2026-10-19')).result).toBe('applied');
+    const other = await shipped();
+    const again = await one({ target: 'bill', po_id: other, value: c, date: '2026-10-19', expected: null });
+    expect(again).toMatchObject({ result: 'rejected', reason: `Bill no "${c}" is already used on PO ${poId}` });
   });
 
   test('dry run reports what it would write and writes nothing', async () => {

@@ -21,6 +21,7 @@ import { ROLES } from '../../utils/roles';
 import { sortByText } from '../../utils/sort';
 import { formatDateTime } from '../../utils/formatters';
 import { isValidDateString } from '../../utils/dateValidation';
+import { billsInLine } from '../../utils/bills';
 import { checkerOptionsFor } from '../../utils/checkers';
 import {
   RTV_STATUSES, RTV_BOOKED, DN_YES, DN_DISPOSED, BLANK_STATUS, DELIVERED_VALUES, STATUS_COLORS,
@@ -281,6 +282,7 @@ export default function RTVList() {
       const data = rows.map(r => COLUMNS.map(c => {
         if (c.key === 'updated_at') return r.updated_at ? `${r.updated_by_name || ''} ${formatDateTime(r.updated_at)}`.trim() : '';
         const v = r[c.exportKey || c.key];
+        if (c.key === 'bill_no') return billsInLine(v);
         return v == null ? '' : v;
       }));
       const ws = XLSX.utils.aoa_to_sheet([headers, ...data]);
@@ -358,8 +360,9 @@ export default function RTVList() {
           />
         );
       case 'outward_tracking_id':
-      case 'bill_no':
         return <span className="font-mono text-gray-700 whitespace-nowrap">{r[col.key] || '—'}</span>;
+      case 'bill_no': // one per line when the PO was billed on several invoices
+        return <span className="font-mono text-gray-700 whitespace-pre">{r[col.key] || '—'}</span>;
       case 'outward_courier_name':
       case 'city':
         return <span className="text-gray-700 whitespace-nowrap">{r[col.key] || '—'}</span>;
