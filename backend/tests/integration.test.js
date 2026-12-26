@@ -2,6 +2,7 @@ const request = require('supertest');
 const bcrypt = require('bcryptjs');
 const app = require('../app');
 const { db } = require('./helpers/db');
+const { stageHolder } = require('./helpers/stageParty');
 
 // The RAMS integration (Tally -> RAMS -> ROMS): the tally-sync system user, the
 // token gate, the references RAMS reads, and auto-fill -- Tally's numbers
@@ -293,6 +294,7 @@ describe('GET /api/integration/refs: purchase receipts and challans', () => {
     const fabric = await receipt(fabricLine, {
       received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
       qty_in_metres: 100, incoming_no: uid(), incoming_stage: 'Processing',
+      stage_party_name: (await stageHolder()).name,
     });
     expect(fabric.status).toBe(201);
 
@@ -308,6 +310,8 @@ describe('GET /api/integration/refs: purchase receipts and challans', () => {
 
     const f = rows.find((r) => r.id === fabric.body.id);
     expect(f).toMatchObject({ goes_to_stitching: 1, stage: 'Processing', incoming_prefix: 'PRC', warehouse_name: null });
+    // The Incoming No as ROMS prints it (115): the Stage Party's code, then the number.
+    expect(f.incoming_label).toBe(`${(await stageHolder()).code}-${f.incoming_no}`);
     // The metres counted when the fabric was booked in, for RAMS's bill check to compare.
     expect(f.qty_in_metres).toBe(100);
     expect(c.qty_in_metres).toBeNull();
@@ -326,6 +330,7 @@ describe('GET /api/integration/refs: purchase receipts and challans', () => {
     const lot = await receipt(fabricLine, {
       received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
       qty_in_metres: 100, incoming_no: uid(), incoming_stage: 'Processing',
+      stage_party_name: (await stageHolder()).name,
     });
     const sent = await challan({ parent_id: lot.body.id, sent_qty: 60, received_qty: 58, received_dozens: 58, process_rate: 7 });
     expect(sent.status).toBe(201);
@@ -336,6 +341,11 @@ describe('GET /api/integration/refs: purchase receipts and challans', () => {
       origin_receipt_id: lot.body.id, po_id: poId, item_name: FABRIC.item_name,
       sent_qty: 60, received_qty: 58, received_dozens: 58, process_rate: 7, rate_unit: 'metre', incoming_prefix: 'STC',
     });
+    // Nobody named at Stitching yet, so the stage prefix stands in ahead of the
+    // OG. And the challan named Dyeing House as its sender, which makes Dyeing
+    // House the receipt's holder (the sender model) -- a party with no Inc No
+    // code, so the OG itself prints with the stage prefix too.
+    expect(row.incoming_label).toBe(`STC / PRC-${row.incoming_no}`);
     expect(row.challan_no).toMatch(/^CH-/);
   });
 
@@ -343,6 +353,7 @@ describe('GET /api/integration/refs: purchase receipts and challans', () => {
     const lot = await receipt(fabricLine, {
       received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
       qty_in_metres: 100, incoming_no: uid(), incoming_stage: 'Processing',
+      stage_party_name: (await stageHolder()).name,
     });
     const off = await A(request(app).post('/api/stitching/write-off')).send({
       parent_src: 'receipt', parent_id: lot.body.id, qty: 5, reason: 'water damage',

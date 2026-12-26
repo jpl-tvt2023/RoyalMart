@@ -37,6 +37,7 @@ app.use(globalLimiter);
 
 app.use('/api/auth',         require('./src/routes/auth.routes'));
 app.use('/api/users',        require('./src/routes/users.routes'));
+app.use('/api/roles',        require('./src/routes/roles.routes'));
 app.use('/api/products',     require('./src/routes/products.routes'));
 app.use('/api/raw-products', require('./src/routes/rawProducts.routes'));
 app.use('/api/procurement', require('./src/routes/procurement.routes'));
@@ -64,6 +65,8 @@ app.use('/api/label-batches', require('./src/routes/labelBatches.routes'));
 app.use('/api/stock',        require('./src/routes/stockReports.routes'));
 // The stock rate card (109): rupees per article unit, Admin/Owner only.
 app.use('/api/stock-rates',  require('./src/routes/stockRates.routes'));
+// Stock Status (114): T-1 stock against open POs, and what is in transit.
+app.use('/api/stock-status', require('./src/routes/stockStatus.routes'));
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 

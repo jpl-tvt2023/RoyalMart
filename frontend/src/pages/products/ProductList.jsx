@@ -14,6 +14,7 @@ import { sortByText } from '../../utils/sort';
 import { Plus, Pencil, Trash2, Search, Upload, Download } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import { useSessionState } from '../../hooks/useSessionState';
 import { isExcludedPackagingItem } from '../../utils/packagingExclusions';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
@@ -136,7 +137,7 @@ export default function ProductList() {
 const EMPTY_MAPPING = { product_id: '', vendor: '', vendor_item_code: '', product_description: '' };
 
 function VendorMappingsTab() {
-  const { canEdit: canWrite } = useRBAC();
+  const canWrite = useRBAC().canEditPage(PAGE.PRODUCTS);
 
   const [rows, setRows] = useState([]);
   const [skus, setSkus] = useState([]);
@@ -466,7 +467,7 @@ function cleanRequirementRows(rows, idField, label) {
 }
 
 function SKUsTab() {
-  const { canEdit: canWrite } = useRBAC();
+  const canWrite = useRBAC().canEditPage(PAGE.PRODUCTS);
 
   const [skus, setSkus] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -941,7 +942,7 @@ function SKUsTab() {
 const EMPTY_RAW = { name: '', qty: 0 };
 
 function RawProductsTab() {
-  const { canEdit: canWrite } = useRBAC();
+  const canWrite = useRBAC().canEditPage(PAGE.PRODUCTS);
 
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useSessionState('products.raw.search', '');

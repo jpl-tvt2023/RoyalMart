@@ -26,18 +26,18 @@
 //                no report, total or station Expected includes it. Kept only
 //                as the honest answer to a one-key lookup.
 //
-// Per day C (finished, or today in progress):
-//   found        scanned on C
-//   new          first ever sighting is on C
-//   out          FINISHED days only: last seen on C - 1 and never since -- the
-//                FINAL figure. A pack that comes back later moves from Out to
-//                missed, so a past day's Out total corrects itself. Today has
-//                none until it finishes.
-//   missed       seen before C, absent on C, seen again after C. A mistake by
-//                the scanner (or a short day). ADMIN/OWNER ONLY -- never in a
-//                station response or an everyone-visible report. Always a
-//                finished day: the days between two sightings are all before
-//                today.
+// HELD ON A PAST DAY D (client, 2026-12-20 -- the gap rule): seen on or before
+// D AND seen on or after D (today's scans included). So a pack scanned on day
+// 1, missed on day 2 and scanned again on day 3 WAS in stock on day 2: the
+// scanner missed it, it never left. There is no limit on the gap. A pack
+// never seen again after day 1 went Out on day 2, as above. Past days
+// therefore correct themselves: when a missed pack turns up, every day it was
+// missed on gains it. Its place on a missed day is where it TURNED UP NEXT
+// (client's choice) -- the floor of its first scan on or after D, which on a
+// day it was scanned is that day's own. See HELD_ON_DAY_CTES.
+//
+// There is no "missed scan" figure, no per-day Counts list and no cross-check
+// against dispatches any more (all dropped 2026-12-20).
 //
 // LOCATION: a pack is on the floor of its latest day's scan (seen_floor_id),
 // and has NO location until its first scan -- an entry has no floor (106).
@@ -93,70 +93,40 @@ const STATE_CTES = `
       LEFT JOIN stock_count_scans ls ON ls.count_id = lc.id AND ls.label_key = k.label_key
   )`;
 
-// Missed scans, one row per (key, finished day it was missed on). Append to
-// STATE_CTES: `WITH ${STATE_CTES}, ${MISSED_CTES} ...`.
-//   gaps     each sighting (today's included) with the seq of the key's
-//            previous sighting
-//   missed   the days strictly between two sightings -- always finished -- with
-//            the day the key turned up again on
-const MISSED_CTES = `
-  gaps AS (
-    SELECT s.label_key, d.seq, d.id AS count_id,
-           LAG(d.seq) OVER (PARTITION BY s.label_key ORDER BY d.seq) AS prev_seq
-      FROM stock_count_scans s JOIN days d ON d.id = s.count_id
+// The packs held on a past day D -- the gap rule above -- each with the floor
+// it counts on that day. Use as `WITH ${HELD_ON_DAY_CTES} ...`, binding D
+// twice (both ? are D). Stands alone: no STATE_CTES, no window functions, so
+// it reads only the scans from D on plus one index probe per key -- cheap even
+// as the counts pile up (the 78a007f lesson: STATE_CTES walks every sighting).
+//   on_after  each key's first sighting on or after D (D's own, if scanned on D)
+//   held      those also seen on or before D -- in stock on D
+//   packs     one row per held pack: article, pack size, and the floor of that
+//             first sighting on or after D -- where it turned up next
+// tests/stockCount.test.js#expectHeldMatchesStateRules pins it to STATE_CTES
+// (held on D <=> first_seq <= seq(D) <= last_seq) on every day of its scenario.
+const HELD_ON_DAY_CTES = `
+  on_after AS (
+    SELECT s.label_key, MIN(c.count_date) AS at_date
+      FROM stock_count_scans s JOIN stock_counts c ON c.id = s.count_id
+     WHERE c.count_date >= ?
+     GROUP BY s.label_key
   ),
-  missed AS (
-    SELECT g.label_key, m.id AS count_id, m.seq, g.count_id AS found_again_count_id
-      FROM gaps g JOIN cc m ON m.seq > g.prev_seq AND m.seq < g.seq
-     WHERE g.prev_seq IS NOT NULL AND g.seq - g.prev_seq > 1
+  held AS (
+    SELECT a.label_key, a.at_date
+      FROM on_after a
+     WHERE EXISTS (SELECT 1 FROM stock_count_scans s2 JOIN stock_counts c2 ON c2.id = s2.count_id
+                    WHERE s2.label_key = a.label_key AND c2.count_date <= ?)
+  ),
+  packs AS (
+    SELECT h.label_key, b.article_id, b.pack_size, s.floor_id
+      FROM held h
+      JOIN stock_counts c       ON c.count_date = h.at_date
+      JOIN stock_count_scans s  ON s.count_id = c.id AND s.label_key = h.label_key
+      JOIN label_keys k         ON k.label_key = h.label_key
+      JOIN label_batches b      ON b.id = k.batch_id
   )`;
-
-// Per day: found / new / out, as aggregates joined onto days (one pass each,
-// not a subquery per day -- counts pile up daily). Use after STATE_CTES.
-// `missed` is NOT here -- it is Admin/Owner only, see MISSED_CTES.
-// out: a key last seen on seq P went Out on P + 1, and only once P + 1 is a
-// finished day -- today's out_packs is NULL, not 0.
-const COUNT_TOTALS_SELECT = `
-  SELECT d.id, d.seq, d.count_date, d.started_by, d.started_at, d.finished,
-         COALESCE(fd.n, 0) AS found, COALESCE(nw.n, 0) AS new_packs,
-         CASE WHEN d.finished THEN COALESCE(ot.n, 0) END AS out_packs
-    FROM days d
-    LEFT JOIN (SELECT count_id, COUNT(*) AS n FROM stock_count_scans GROUP BY count_id) fd ON fd.count_id = d.id
-    LEFT JOIN (SELECT first_seq AS seq, COUNT(*) AS n FROM ks GROUP BY first_seq) nw ON nw.seq = d.seq
-    LEFT JOIN (SELECT last_seq + 1 AS seq, COUNT(*) AS n FROM ks GROUP BY last_seq) ot ON ot.seq = d.seq`;
-
-// Expected use of an article by dispatches (the cross-check): every dispatched
-// PO line, through the vendor's item code to our SKU, times how many of the
-// article one unit of that SKU uses -- the join procurement.controller.js
-// #getOutboundRequirements uses for outbound demand, over both usage tables.
-// Takes ? from, ? to (IST dates, dispatch_date's own format).
-const EXPECTED_USE_SQL = `
-  SELECT r.packaging_raw_material_id AS article_id, SUM(l.qty * r.qty) AS expected_pcs
-    FROM marketplace_pos po
-    JOIN marketplace_po_lines l   ON l.po_id = po.po_id
-    JOIN product_vendor_codes pvc ON pvc.vendor = po.vendor AND pvc.vendor_item_code = l.item_code
-    JOIN (SELECT product_id, packaging_raw_material_id, qty FROM product_packaging_requirements
-          UNION ALL
-          SELECT product_id, packaging_raw_material_id, qty FROM product_barcode_requirements) r
-      ON r.product_id = pvc.product_id
-   WHERE po.status <> 'Deleted' AND po.dispatch_date IS NOT NULL
-     AND po.dispatch_date >= ? AND po.dispatch_date <= ?
-   GROUP BY r.packaging_raw_material_id`;
-
-// Dispatched lines in the window that reach no usage at all (no item-code
-// mapping, or a SKU with no packaging/barcode rows) -- the cross-check's
-// expected figures are low by however much these lines used. ? from, ? to.
-const UNLINKED_LINES_SQL = `
-  SELECT COUNT(*) AS n
-    FROM marketplace_pos po
-    JOIN marketplace_po_lines l ON l.po_id = po.po_id
-    LEFT JOIN product_vendor_codes pvc ON pvc.vendor = po.vendor AND pvc.vendor_item_code = l.item_code
-   WHERE po.status <> 'Deleted' AND po.dispatch_date IS NOT NULL
-     AND po.dispatch_date >= ? AND po.dispatch_date <= ?
-     AND NOT EXISTS (SELECT 1 FROM product_packaging_requirements r WHERE r.product_id = pvc.product_id)
-     AND NOT EXISTS (SELECT 1 FROM product_barcode_requirements r WHERE r.product_id = pvc.product_id)`;
 
 module.exports = {
   STATUS, IST_DATE, IST_TODAY,
-  STATE_CTES, MISSED_CTES, COUNT_TOTALS_SELECT, EXPECTED_USE_SQL, UNLINKED_LINES_SQL,
+  STATE_CTES, HELD_ON_DAY_CTES,
 };

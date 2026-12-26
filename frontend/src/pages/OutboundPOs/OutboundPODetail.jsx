@@ -4,6 +4,8 @@ import { ArrowLeft, Plus, Trash2, RotateCcw, Save, Download, Pencil, AlertTriang
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 import AppShell from '../../components/layout/AppShell';
+import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import Button from '../../components/ui/Button';
 import Badge from '../../components/ui/Badge';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
@@ -50,6 +52,8 @@ function deriveStatus(activeLines) {
 }
 
 export default function OutboundPODetail() {
+  // Without edit on Outbound POs (111) the page is read-only, as a deleted PO is.
+  const canEdit = useRBAC().canEditPage(PAGE.OUTBOUND_POS);
   const { id } = useParams();
   const isNew = !id;
   const navigate = useNavigate();
@@ -82,7 +86,7 @@ export default function OutboundPODetail() {
   // Bumped whenever the PO reloads or a receipt's bills change, so the Bills
   // panel below re-reads its lots.
   const [billsKey, setBillsKey] = useState(0);
-  // The panel's fresh counts, onto the receipts table's paperclips -- a bill
+  // The panel's fresh counts, onto the receipts table's bill buttons -- a bill
   // shared or removed there may be on receipts listed above.
   const receiptBillCounts = useCallback((lots) => {
     const n = new Map(lots.filter((l) => l.src === 'receipt').map((l) => [l.id, l.bill_file_count]));
@@ -192,7 +196,7 @@ export default function OutboundPODetail() {
 
   const pendingOf = (l) => Math.max(0, Number(l.qty) - Number(l.received || 0) - Number(l.short || 0));
   const liveStatus = isNew ? 'Open' : (po.status === 'Deleted' ? 'Deleted' : deriveStatus(activeLines));
-  const readOnly = po.status === 'Deleted';
+  const readOnly = po.status === 'Deleted' || !canEdit;
 
   // The metrics a line may be switched between: whatever the Outbound Product
   // List publishes for its article, plus the line's own stored value when that
@@ -637,7 +641,16 @@ export default function OutboundPODetail() {
                                 )}
                                 {receipt ? (
                                   <>
-                                    <td className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''}`}>{num(receipt.received_qty)}</td>
+                                    <td className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''}`}>
+                                      {num(receipt.received_qty)}
+                                      {/* Counted in the unit it arrived in, not
+                                          the line's (migration 112): what it
+                                          counts against the order, in the
+                                          line's unit. */}
+                                      {receipt.line_qty != null && (
+                                        <div className="text-[11px] text-gray-400">= {num(receipt.line_qty)} {l.unit_metric}</div>
+                                      )}
+                                    </td>
                                     <td className={`${tdCls} text-gray-600 ${receipt.deleted_at ? 'opacity-50' : ''}`}>
                                       {/* Falls back to the line's for a receipt
                                           taken before migration 084 — that IS
@@ -682,14 +695,14 @@ export default function OutboundPODetail() {
                                             onChanged={() => setBillsKey((k) => k + 1)}
                                             count={receipt.bill_file_count}
                                             readOnly={readOnly}
-                                            title={`Bills · receipt ${receipt.incoming_no ? `${receipt.incoming_prefix || ''}${receipt.incoming_no}` : `#${receipt.id}`}${receipt.bill_no ? ` · bill #${receipt.bill_no}` : ''}`}
+                                            title={`Bills · receipt ${receipt.incoming_label || `#${receipt.id}`}${receipt.bill_no ? ` · bill #${receipt.bill_no}` : ''}`}
                                           />
                                         )}
                                       </div>
                                     </td>
-                                    {/* Prefix and number read as one value: the prefix records
-                                        which stage the goods arrived at, and is what puts the lot
-                                        on a Stitching tab. */}
+                                    {/* Read as one value, the way every screen prints it (115):
+                                        the Stage Party's Inc No code -- or the warehouse's prefix --
+                                        then the number. The server builds it (incoming_label). */}
                                     <td
                                       className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''} ${(receipt.flags || []).some(f => f === 'missing_incoming_no' || f === 'non_numeric_incoming_no' || f === 'missing_incoming_stage' || f === 'missing_warehouse') ? 'text-amber-600' : ''}`}
                                       title={receiptIncomingHint(receipt)}
@@ -700,7 +713,7 @@ export default function OutboundPODetail() {
                                       {receipt.direct_stage
                                         ? <span className="text-gray-600">Sold · <span className="font-mono">{receipt.outbound_bill_no || '—'}</span></span>
                                         : receipt.incoming_no
-                                          ? <span className="font-mono">{receipt.incoming_prefix || ''}{receipt.incoming_no}</span>
+                                          ? <span className="font-mono">{receipt.incoming_label || receipt.incoming_no}</span>
                                           : '—'}
                                       {/* Colour alone is not a signal everyone can see, so the
                                           flagged state also carries a glyph. */}

@@ -2,6 +2,7 @@ const request = require('supertest');
 const zlib = require('zlib');
 const app = require('../app');
 const { db } = require('./helpers/db');
+const { stageHolder } = require('./helpers/stageParty');
 
 // Bills on outbound lots (migration 110): a PDF or a photo on a receipt or a
 // challan line. One bill may cover several lots of ONE kind on ONE PO, stored
@@ -53,6 +54,7 @@ async function lot(po) {
   const res = await A(request(app).post(`/api/outbound-pos/${po.poId}/lines/${po.lineId}/receipts`)).send({
     received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
     qty_in_metres: 100, incoming_no: gateNo(), incoming_stage: 'Processing',
+    stage_party_name: (await stageHolder()).name,
   });
   expect(res.status).toBe(201);
   return res.body.id;
@@ -173,7 +175,8 @@ describe('adding bills', () => {
       sql: "SELECT * FROM audit_logs WHERE action_type = 'BILL_FILE_ADD' AND entity_type = 'outbound_po_line' AND entity_id = ? ORDER BY id DESC LIMIT 1",
       args: [po.lineId],
     });
-    expect(rows[0].description).toMatch(/audit-me\.pdf on Receipt PRC/);
+    // Named by its Incoming No as printed (115): the Stage Party's code, then the number.
+    expect(rows[0].description).toContain(`audit-me.pdf on Receipt ${(await stageHolder()).code}-`);
 
     const entryId = await challan(receiptId);
     await upload('entry', entryId, pdf(), { name: 'job-work.pdf' });
@@ -201,7 +204,7 @@ describe('one bill on several lots', () => {
 
     const onB = (await listOf('receipt', b)).body[0];
     expect(onB.also_on.map((x) => x.ref_id).sort()).toEqual([a, c].sort());
-    expect(onB.also_on[0].label).toMatch(/^Receipt PRC/);
+    expect(onB.also_on[0].label.startsWith(`Receipt ${(await stageHolder()).code}-`)).toBe(true);
   });
 
   test('a receipt\'s bill never goes on a challan, nor a challan\'s on a receipt', async () => {
@@ -246,6 +249,71 @@ describe('one bill on several lots', () => {
     expect(rows[0].description).toMatch(/\(shared from Challan /);
     expect((await share(999999, [{ src: 'entry', id: y }])).status).toBe(404);
     expect((await share(first.body.id, [])).status).toBe(400);
+  });
+});
+
+describe('a job-work bill covers only challans sent out of the same lot (client, 2026-12-20)', () => {
+  const sameLot = /was sent out of a different lot/;
+
+  test('also= and share put it on challans from the same lot, and skip any other lot', async () => {
+    const p1 = await lot(po);
+    const p2 = await lot(po);
+    const x = await challan(p1);
+    const y = await challan(p1);
+    const z = await challan(p2);
+
+    const up = await upload('entry', x, pdf(), { query: { also: `entry:${y},entry:${z}` } });
+    expect(up.status).toBe(201);
+    expect(up.body.also_added.map((a) => a.ref_id)).toEqual([y]);
+    expect(up.body.also_skipped).toEqual([{ src: 'entry', ref_id: z, reason: expect.stringMatching(sameLot) }]);
+
+    const shared = await share(up.body.id, [{ src: 'entry', id: z }]);
+    expect(shared.status).toBe(200);
+    expect(shared.body.added).toEqual([]);
+    expect(shared.body.skipped[0].reason).toMatch(sameLot);
+    expect((await listOf('entry', z)).body).toHaveLength(0);
+  });
+
+  test('a challan out of the next stage is another lot: a Packing challan out of x never shares x\'s bill', async () => {
+    const p = await lot(po);
+    const x = await challan(p);
+    const pk = await packingChallan(x);
+    const up = await upload('entry', x, pdf(), { query: { also: `entry:${pk}` } });
+    expect(up.body.also_skipped[0].reason).toMatch(sameLot);
+  });
+
+  test('receipts still share across the whole PO', async () => {
+    const a = await lot(po);
+    const b = await lot(po);
+    const up = await upload('receipt', a, pdf(), { query: { also: `receipt:${b}` } });
+    expect(up.body.also_added.map((x) => x.ref_id)).toEqual([b]);
+  });
+
+  test('?for= narrows the PO\'s lots and bills to the ones that may share with that lot', async () => {
+    const own = await newPo();
+    const p1 = await lot(own);
+    const p2 = await lot(own);
+    const x = await challan(p1);
+    const y = await challan(p1);
+    const z = await challan(p2);
+    await upload('entry', y, pdf(), { name: 'y.pdf' });
+    await upload('entry', z, pdf(), { name: 'z.pdf' });
+
+    const lots = await A(request(app).get(`/api/bill-files/po/${own.poId}/lots`)).query({ src: 'entry', for: `entry:${x}` });
+    expect(lots.status).toBe(200);
+    expect(lots.body.map((l) => l.id).sort()).toEqual([x, y].sort());
+    expect(lots.body.every((l) => l.parent_key === `receipt:${p1}`)).toBe(true);
+
+    const files = await A(request(app).get(`/api/bill-files/po/${own.poId}/files`)).query({ src: 'entry', for: `entry:${x}` });
+    expect(files.status).toBe(200);
+    expect(files.body.map((f) => f.name)).toEqual(['y.pdf']);
+
+    // A receipt's lists are the whole PO's receipts, as before.
+    const receipts = await A(request(app).get(`/api/bill-files/po/${own.poId}/lots`)).query({ src: 'receipt', for: `receipt:${p1}` });
+    expect(receipts.body.map((l) => l.id).sort()).toEqual([p1, p2].sort());
+    // Without for, every challan of the PO.
+    expect((await poLots(own.poId, 'entry')).body.map((l) => l.id).sort()).toEqual([x, y, z].sort());
+    expect((await A(request(app).get(`/api/bill-files/po/${own.poId}/lots`)).query({ for: 'entry:abc' })).status).toBe(400);
   });
 });
 

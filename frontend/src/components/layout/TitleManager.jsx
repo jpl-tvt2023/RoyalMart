@@ -13,6 +13,7 @@ const TITLES = [
   ['/barcode-station', 'Barcode Station'],
   ['/dashboard', null],
   ['/admin/users', 'User Management'],
+  ['/admin/roles', 'Roles & permissions'],
   ['/admin/purchase-config', 'Purchase Config'],
   ['/products', 'SKU Products'],
   ['/packaging-items', 'Packaging Items'],
@@ -33,6 +34,7 @@ const TITLES = [
   ['/outbound/stitching', 'Stitching'],
   ['/outbound/vendors', 'Outbound Vendors'],
   ['/stock/rates', 'Stock Rates'],
+  ['/stock/status', 'Stock Status'],
   ['/stock', 'Current Stock'],
 ];
 

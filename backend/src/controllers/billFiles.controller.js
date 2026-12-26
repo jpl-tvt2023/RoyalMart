@@ -1,7 +1,9 @@
 const db = require('../config/db');
 const { logAction } = require('../services/auditLog.service');
 const files = require('../services/billFiles.service');
-const { STAGES, stageLabel } = require('../services/stitching.service');
+const {
+  STAGES, stageLabel, holderCodeSql, incomingLabelSql, lotIncomingLabelSql,
+} = require('../services/stitching.service');
 
 const { fail } = files;
 
@@ -12,6 +14,12 @@ const { fail } = files;
 // One bill may cover several lots of ONE KIND on ONE PO (client, 2026-12-19):
 // a vendor's bill covers receipts, a party's job-work bill covers challan
 // lines, never a mix. It is stored once (file_blobs) and has a row on each lot.
+// A job-work bill covers only challans sent out of the SAME LOT (client,
+// 2026-12-20): the challans nested under one lot on the Stitching page, which
+// all name that lot's stage party as their sender. Receipts still share
+// across the whole PO. The Stitching page's lot rows take no bills of their
+// own -- a receipt's bill is added on the PO page, and an entry lot IS the
+// challan that brought it, billed on its row under the lot it left.
 //
 // Anyone who may edit the Stitching page may add or remove a bill -- the same
 // posture as the page itself -- and every change is audited on the lot.
@@ -33,15 +41,30 @@ function idOf(value, what = 'id') {
   return n;
 }
 
+// The Incoming No as the Stitching page prints it (115): VM-41 on a receipt,
+// PNL / VM-41 on a lot further down -- see holderCodeSql in stitching.service.js.
+const RECEIPT_CODE_SQL = holderCodeSql('COALESCE(sp.stage, r.direct_stage)', 'sp.prefix', 'hp.inc_code');
+const ORIGIN_CODE_SQL = holderCodeSql('COALESCE(osp.stage, orr.direct_stage)', 'osp.prefix', 'ohp.inc_code');
+const RECEIPT_LABEL_SQL = incomingLabelSql(RECEIPT_CODE_SQL, 'r.incoming_no');
+const ENTRY_LABEL_SQL = lotIncomingLabelSql({
+  src: "'entry'",
+  stage: 'e.stage',
+  holderCode: holderCodeSql('e.stage', 'sp.prefix', 'hp.inc_code'),
+  originCode: ORIGIN_CODE_SQL,
+  originLabel: incomingLabelSql(ORIGIN_CODE_SQL, 'orr.incoming_no'),
+});
+
 // Every lot -- receipts and challan lines -- with its PO, the stage it arrived
 // at and what a label needs. A challan's PO is its origin receipt's.
+// parent_key is the lot a challan line left, as "receipt:<id>" or
+// "entry:<id>" (069: exactly one parent is set), and NULL on a receipt.
 // `gone` says why a lot takes no bill: deleted (with its line or PO), or a
 // write-off, which is not a challan.
 const LOTS = `
-  SELECT 'receipt' AS src, r.id AS id, l.po_id AS po_id,
+  SELECT 'receipt' AS src, r.id AS id, l.po_id AS po_id, NULL AS parent_key,
          COALESCE(sp.stage, r.direct_stage) AS stage, w.name AS warehouse_name,
          NULL AS challan_no, NULL AS challan_line_no, NULL AS party_name,
-         COALESCE(sp.prefix, '') || COALESCE(r.incoming_no, '') AS incoming, r.bill_no AS bill_no,
+         ${RECEIPT_LABEL_SQL} AS incoming, r.bill_no AS bill_no,
          l.item_name AS item_name, l.variant AS variant, r.created_at AS created_at,
          CASE WHEN r.deleted_at IS NOT NULL OR l.deleted_at IS NOT NULL OR p.status = 'Deleted' THEN 'deleted' END AS gone
     FROM outbound_po_line_receipts r
@@ -49,11 +72,14 @@ const LOTS = `
     JOIN outbound_pos p ON p.id = l.po_id
     LEFT JOIN stitching_prefixes sp ON sp.id = r.incoming_prefix_id
     LEFT JOIN warehouses w ON w.id = COALESCE(sp.warehouse_id, r.warehouse_id)
+    LEFT JOIN stitching_parties hp ON hp.name = r.stage_party_name COLLATE NOCASE
   UNION ALL
   SELECT 'entry', e.id, l.po_id,
+         CASE WHEN e.parent_receipt_id IS NOT NULL THEN 'receipt:' || e.parent_receipt_id
+              ELSE 'entry:' || e.parent_entry_id END,
          e.stage, w.name,
          e.challan_no, e.challan_line_no, e.party_name,
-         COALESCE(sp.prefix, '') || COALESCE(e.incoming_no, ''), NULL,
+         ${ENTRY_LABEL_SQL}, NULL,
          l.item_name, l.variant, e.created_at,
          CASE WHEN e.deleted_at IS NOT NULL OR p.status = 'Deleted' THEN 'deleted'
               WHEN e.write_off_reason IS NOT NULL THEN 'write-off' END
@@ -62,7 +88,10 @@ const LOTS = `
     JOIN outbound_po_lines l ON l.id = orr.line_id
     JOIN outbound_pos p ON p.id = l.po_id
     LEFT JOIN stitching_prefixes sp ON sp.id = e.incoming_prefix_id
-    LEFT JOIN warehouses w ON w.id = sp.warehouse_id`;
+    LEFT JOIN warehouses w ON w.id = sp.warehouse_id
+    LEFT JOIN stitching_parties hp ON hp.name = e.stage_party_name COLLATE NOCASE
+    LEFT JOIN stitching_prefixes osp ON osp.id = orr.incoming_prefix_id
+    LEFT JOIN stitching_parties ohp ON ohp.name = orr.stage_party_name COLLATE NOCASE`;
 
 const article = (r) => `${r.item_name || ''}${r.variant ? ` — ${r.variant}` : ''}`;
 
@@ -81,6 +110,7 @@ const lotOut = (r) => ({
   src: r.src,
   id: Number(r.id),
   po_id: Number(r.po_id),
+  parent_key: r.parent_key ?? null,
   label: labelOf(r),
   stage: r.stage ?? null,
   stage_label: r.stage ? stageLabel(r.stage, r.warehouse_name) : null,
@@ -117,13 +147,38 @@ async function withEntity(client, lot) {
   return { ...lot, entityId: r ? Number(r.line_id) : null };
 }
 
-// Whether a bill on `lot` may also go on `other`: the same kind, on the same
-// PO. Throws a 409 saying why not.
-function canShare(lot, other) {
+// Why a bill on `lot` may NOT also go on `other`, or null when it may: the same
+// kind, on the same PO -- and for a challan, sent out of the same lot.
+function whyNotShare(lot, other) {
   if (other.src !== lot.src) {
-    throw fail(409, `A ${kindWord(lot.src)}'s bill can't go on a ${kindWord(other.src)} — receipts share bills with receipts, challans with challans`);
+    return `A ${kindWord(lot.src)}'s bill can't go on a ${kindWord(other.src)} — receipts share bills with receipts, challans with challans`;
   }
-  if (other.po_id !== lot.po_id) throw fail(409, `${other.label} is not on PO ${padOrderNo(lot.po_id)}`);
+  if (other.po_id !== lot.po_id) return `${other.label} is not on PO ${padOrderNo(lot.po_id)}`;
+  if (lot.src === 'entry' && other.parent_key !== lot.parent_key) {
+    return `${other.label} was sent out of a different lot — one job-work bill covers only challans sent out of the same lot`;
+  }
+  return null;
+}
+
+// The same, as a 409.
+function canShare(lot, other) {
+  const why = whyNotShare(lot, other);
+  if (why) throw fail(409, why);
+}
+
+// The lot a bill was put on, for the sharing rule -- read even if that lot has
+// since been deleted, since its bill may still be shared from another copy.
+async function shareBaseOf(client, src, id) {
+  const [r] = await rowsOf(client, `SELECT src, po_id, parent_key FROM (${LOTS}) WHERE src = ? AND id = ?`, [src, id]);
+  return { src, po_id: r ? Number(r.po_id) : null, parent_key: r?.parent_key ?? null };
+}
+
+// ?for=entry:12 -- the lot whose "also covers" and "attach an existing bill"
+// lists are asked for. Null when absent.
+async function forLotOf(client, value) {
+  if (value == null || value === '') return null;
+  const [src, id] = String(value).split(':');
+  return shareBaseOf(client, srcOf(src), idOf(id, 'for'));
 }
 
 // ?also=receipt:12,receipt:13 -- the other lots one upload also goes on,
@@ -292,7 +347,7 @@ async function share(req, res, next) {
       if (!f) throw fail(404, 'Bill not found');
       const labels = await labelsFor(tx, [f.po_id]);
       const from = labels.get(`${f.src}:${Number(f.ref_id)}`) || `${kindWord(f.src)} #${f.ref_id}`;
-      const base = { src: f.src, po_id: Number(f.po_id) };
+      const base = { ...(await shareBaseOf(tx, f.src, Number(f.ref_id))), po_id: Number(f.po_id) };
       return attachToOthers(tx, base, targets, { blobId: Number(f.blob_id), kind: f.kind }, f.file_name, {
         userId: req.user.id, originalSize: f.original_size == null ? null : Number(f.original_size), sharedFrom: from,
       });
@@ -323,21 +378,35 @@ async function lotsOfPo(client, poId, src) {
 
 const srcFilter = (v) => (v == null || v === '' ? null : srcOf(v));
 
-// GET /api/bill-files/po/:poId/lots?src=receipt|entry -- every lot of the PO
-// that can take a bill: the "also covers" list, and the PO page's Bills panel.
+// GET /api/bill-files/po/:poId/lots?src=receipt|entry&for=entry:12 -- every
+// lot of the PO that can take a bill: the PO page's Bills panel, and with
+// `for` the lots that may share a bill with that one (the "also covers" list).
 async function poLots(req, res, next) {
   try {
-    res.json(await lotsOfPo(db, idOf(req.params.poId, 'poId'), srcFilter(req.query.src)));
+    const poId = idOf(req.params.poId, 'poId');
+    const forLot = await forLotOf(db, req.query.for);
+    const lots = await lotsOfPo(db, poId, srcFilter(req.query.src));
+    res.json(forLot ? lots.filter((l) => !whyNotShare(forLot, l)) : lots);
   } catch (err) { next(err); }
 }
 
-// GET /api/bill-files/po/:poId/files?src=receipt|entry -- each distinct bill on
-// the PO's lots once, with the lots it is on: "Attach an existing bill".
+// GET /api/bill-files/po/:poId/files?src=receipt|entry&for=entry:12 -- each
+// distinct bill on the PO's lots once, with the lots it is on: "Attach an
+// existing bill". With `for`, only the bills on lots that may share with it.
 async function poFiles(req, res, next) {
   try {
     const poId = idOf(req.params.poId, 'poId');
     const src = srcFilter(req.query.src);
-    const rows = await rowsOf(db, `${SELECT_LIVE} AND f.po_id = ? ${src ? 'AND f.src = ?' : ''} ORDER BY f.id`, src ? [poId, src] : [poId]);
+    const forLot = await forLotOf(db, req.query.for);
+    let rows = await rowsOf(db, `${SELECT_LIVE} AND f.po_id = ? ${src ? 'AND f.src = ?' : ''} ORDER BY f.id`, src ? [poId, src] : [poId]);
+    if (forLot && rows.length) {
+      const lots = await rowsOf(db, `SELECT src, id, po_id, parent_key FROM (${LOTS}) WHERE po_id = ?`, [poId]);
+      const shareable = new Set(lots
+        .filter((l) => !whyNotShare(forLot, { src: l.src, po_id: Number(l.po_id), parent_key: l.parent_key ?? null }))
+        .map((l) => `${l.src}:${Number(l.id)}`));
+      const blobs = new Set(rows.filter((r) => shareable.has(`${r.src}:${Number(r.ref_id)}`)).map((r) => Number(r.blob_id)));
+      rows = rows.filter((r) => r.src === forLot.src && blobs.has(Number(r.blob_id)));
+    }
     const labels = rows.length ? await labelsFor(db, [poId]) : new Map();
     const byBlob = new Map();
     for (const r of rows) {

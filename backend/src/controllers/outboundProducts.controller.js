@@ -1,7 +1,22 @@
 const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
 
-const OUTBOUND_PRODUCT_FIELDS = ['category', 'item_name', 'unit_metric', 'is_active', 'goes_to_stitching'];
+const OUTBOUND_PRODUCT_FIELDS = ['category', 'item_name', 'unit_metric', 'receive_unit_metric', 'is_active', 'goes_to_stitching'];
+
+// The unit this article ARRIVES and is billed in, when that is not the unit it
+// is ordered in (migration 112): Socks ordered in doz arrive in pcs, fabric
+// ordered in Taga arrives in mtr. A receipt is offered it first, and the ordered
+// unit stays selectable. Optional -- blank means receipts use the ordered unit.
+// Free text like unit_metric itself, but never the same unit: that would offer
+// one choice twice. Returns [value, error].
+const sameUnit = (a, b) => normName(a).toLowerCase() === normName(b).toLowerCase();
+function resolveReceiveUnit(raw, unitMetric) {
+  const v = normName(raw);
+  if (!v) return [null, null];
+  if (v.length > 50) return [null, 'Receive in must be 50 characters or less'];
+  if (sameUnit(v, unitMetric)) return [null, 'Receive in must be a different unit from the Unit Metric'];
+  return [v, null];
+}
 
 // Whether this article goes through the Stitching page: 1 or 0.
 //
@@ -63,7 +78,7 @@ async function list(req, res, next) {
   try {
     const [{ rows }, counts] = await Promise.all([
       db.execute(
-        `SELECT p.id, p.category, p.item_name, p.unit_metric, p.is_active, p.goes_to_stitching,
+        `SELECT p.id, p.category, p.item_name, p.unit_metric, p.receive_unit_metric, p.is_active, p.goes_to_stitching,
                 p.created_at, p.updated_at, u.name AS updated_by_name
          FROM outbound_products p
          LEFT JOIN users u ON u.id = p.updated_by
@@ -86,20 +101,23 @@ async function create(req, res, next) {
     if (!category) return res.status(400).json({ message: 'category is required' });
     if (!itemName) return res.status(400).json({ message: 'item_name is required' });
     if (!unitMetric) return res.status(400).json({ message: 'unit_metric is required' });
+    const [receiveUnit, receiveError] = resolveReceiveUnit(req.body?.receive_unit_metric, unitMetric);
+    if (receiveError) return res.status(400).json({ message: receiveError });
     const stitching = resolveStitching(req.body);
 
     const { rows } = await db.execute({
-      sql: `INSERT INTO outbound_products (category, item_name, unit_metric, goes_to_stitching,
+      sql: `INSERT INTO outbound_products (category, item_name, unit_metric, receive_unit_metric, goes_to_stitching,
               updated_by, updated_at)
-            VALUES (?, ?, ?, ?, ?, datetime('now'))
-            RETURNING id, category, item_name, unit_metric, is_active, goes_to_stitching,
+            VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+            RETURNING id, category, item_name, unit_metric, receive_unit_metric, is_active, goes_to_stitching,
                       created_at, updated_at`,
-      args: [category, itemName, unitMetric, stitching, req.user.id],
+      args: [category, itemName, unitMetric, receiveUnit, stitching, req.user.id],
     });
     await logAction({
       userId: req.user.id,
       actionType: 'OUTBOUND_PRODUCT_CREATE',
-      description: `Added outbound product ${category} / ${itemName} (${unitMetric})`,
+      description: `Added outbound product ${category} / ${itemName} (${unitMetric})`
+        + (receiveUnit ? `, received in ${receiveUnit}` : ''),
       entityType: 'outbound_product',
       entityId: rows[0].id,
     });
@@ -117,7 +135,7 @@ async function update(req, res, next) {
     const { id } = req.params;
     const has = (k) => Object.prototype.hasOwnProperty.call(req.body || {}, k);
     const { rows: existing } = await db.execute({
-      sql: `SELECT id, category, item_name, unit_metric, is_active, goes_to_stitching
+      sql: `SELECT id, category, item_name, unit_metric, receive_unit_metric, is_active, goes_to_stitching
             FROM outbound_products WHERE id = ?`,
       args: [id],
     });
@@ -144,6 +162,19 @@ async function update(req, res, next) {
     }
     let nextActive = current.is_active;
     if (has('is_active')) nextActive = req.body.is_active ? 1 : 0;
+
+    // The arrival unit, judged against the unit metric the row will have. A
+    // change to it never touches a receipt already taken: each stores the unit
+    // it was counted in, and the receipt form keeps that one on offer.
+    let nextReceiveUnit = current.receive_unit_metric ?? null;
+    if (has('receive_unit_metric') || has('unit_metric')) {
+      const [v, err] = resolveReceiveUnit(
+        has('receive_unit_metric') ? req.body.receive_unit_metric : current.receive_unit_metric,
+        nextUnitMetric,
+      );
+      if (err) return res.status(400).json({ message: err });
+      nextReceiveUnit = v;
+    }
 
     // Whether this article travels the Stitching stages. Ticking it is what makes
     // a receipt of it demand a stage -- so it is a master decision, not names
@@ -175,6 +206,7 @@ async function update(req, res, next) {
       current,
       {
         category: nextCategory, item_name: nextItemName, unit_metric: nextUnitMetric,
+        receive_unit_metric: nextReceiveUnit,
         is_active: nextActive, goes_to_stitching: nextStitching,
       },
       OUTBOUND_PRODUCT_FIELDS,
@@ -190,12 +222,12 @@ async function update(req, res, next) {
     try {
       const { rows } = await tx.execute({
         sql: `UPDATE outbound_products
-              SET category = ?, item_name = ?, unit_metric = ?, is_active = ?,
+              SET category = ?, item_name = ?, unit_metric = ?, receive_unit_metric = ?, is_active = ?,
                   goes_to_stitching = ?, updated_by = ?, updated_at = datetime('now')
               WHERE id = ?
-              RETURNING id, category, item_name, unit_metric, is_active, goes_to_stitching,
+              RETURNING id, category, item_name, unit_metric, receive_unit_metric, is_active, goes_to_stitching,
                         created_at, updated_at`,
-        args: [nextCategory, nextItemName, nextUnitMetric, nextActive, nextStitching, req.user.id, id],
+        args: [nextCategory, nextItemName, nextUnitMetric, nextReceiveUnit, nextActive, nextStitching, req.user.id, id],
       });
       updated = rows[0];
 
@@ -266,7 +298,7 @@ async function remove(req, res, next) {
 
     const { rows } = await db.execute({
       sql: `UPDATE outbound_products SET is_active = 0, updated_by = ?, updated_at = datetime('now')
-            WHERE id = ? RETURNING id, category, item_name, unit_metric, is_active, created_at, updated_at`,
+            WHERE id = ? RETURNING id, category, item_name, unit_metric, receive_unit_metric, is_active, created_at, updated_at`,
       args: [req.user.id, id],
     });
     await logAction({

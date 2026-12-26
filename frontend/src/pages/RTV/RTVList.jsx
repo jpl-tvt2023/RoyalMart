@@ -12,6 +12,7 @@ import Pagination, { loadPersistedPageSize, persistPageSize } from '../../compon
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import { listRtv, getRtvCountsByVendor, updateRtv } from '../../api/rtv.api';
 import { listVendors } from '../../api/vendors.api';
 import { listCities } from '../../api/cities.api';
@@ -100,7 +101,7 @@ const blank = (v) => v == null || String(v).trim() === '';
 const cleanStr = (v) => (blank(v) ? null : String(v).trim());
 
 export default function RTVList() {
-  const { canEdit } = useRBAC();
+  const canEdit = useRBAC().canEditPage(PAGE.RTV);
 
   const [vendorTabs, setVendorTabs] = useState([]);
   const [vendorTab, setVendorTab] = useSessionState('rtv.vendorTab', 'Blinkit');

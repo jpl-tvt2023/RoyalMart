@@ -1,17 +1,18 @@
 import { useAuth } from '../context/AuthContext';
+import { userCan } from '../utils/permissions';
 
-export const qualifiesAs = (user, role) => {
-  const r = user?.roles || [];
-  return r.includes(role) || r.includes('Admin') || r.includes('Owner');
-};
-
+// Access for the signed-in user (111). Pages and levels come from the server
+// (login and GET /auth/me) and are enforced there; this only hides what the
+// user may not use.
+//   can(page, level = 'view')  -- may see (or, with 'edit', change) the page
+//   canEditPage(page)          -- may change things on it
+//   isAdmin                    -- Admin or Owner: every page, plus the locked ones
 export function useRBAC() {
   const { user } = useAuth();
   const roles = user?.roles || [];
-  const canAccess = (...allowed) => !!user && allowed.some(r => roles.includes(r));
-  // Admin/Owner control the Admin section; everyone else (Employee + POC tags) is general staff.
-  const isAdmin = roles.includes('Admin') || roles.includes('Owner');
-  // Non-admin pages are fully read/write for any authenticated user.
-  const canEdit = !!user;
-  return { canAccess, roles, isAdmin, canEdit };
+  const isAdmin = Boolean(user?.isAdmin) || roles.includes('Admin') || roles.includes('Owner');
+  const can = (page, level = 'view') => userCan(user, page, level);
+  const canEditPage = (page) => userCan(user, page, 'edit');
+  const canAccess = (...allowed) => !!user && allowed.some((r) => roles.includes(r));
+  return { can, canEditPage, canAccess, roles, isAdmin };
 }

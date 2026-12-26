@@ -8,14 +8,15 @@
 import {
   moneyError, qtyError, STAGES, EPSILON, countsDozens, metresPerDozen,
   isGradedStage, CHALLAN_TYPES, GRADE_COLUMNS, EXIT_STAGE, STOCK_STAGE, isCheckerStage,
-  umKind, countsInDozens, derivedDozens, receiptHasMetres, receiptStageBlockReason,
-  warehouseTabKey, warehouseIdOfTab,
+  umKind, countsInDozens, derivedDozens, convertQty, receiptHasMetres, receiptStageBlockReason,
+  warehouseTabKey, warehouseIdOfTab, RATE_STAGES, isRateStage, noIncCodeMessage,
 } from '../../utils/stitching';
 
 // Twins of INCOMING_NO_MAX and INCOMING_NO_RE in
 // backend/src/controllers/outboundPOs.controller.js, keep them in step. The
 // Incoming No is the gate register's number, digits only (2026-12-19): the code
-// before it follows from the stage and is never typed.
+// before it is never typed -- the Stage Party's Inc No code at Processing,
+// Stitching or Packing (115), the warehouse's prefix at a warehouse.
 export const INCOMING_NO_MAX = 50;
 export const INCOMING_NO_RE = /^\d+$/;
 
@@ -38,12 +39,43 @@ const tooManyRateDecimals = (n) =>
 // warehouse: at the Warehouse stage on a stitching line (migration 096), and on
 // every receipt of goods that never reach the Stitching page (107).
 export const EMPTY_RECEIPT = {
-  received_qty: '', unit_metric: '', received_rate: '', bill_no: '', incoming_no: '',
+  received_qty: '', unit_metric: '', line_qty: '', received_rate: '', bill_no: '', incoming_no: '',
   process_rate: '', incoming_stage: '', warehouse_id: '',
   qty_in_metres: '', received_dozens: '', qty_diff_action: '', qty_diff_reason: '',
   fresh_dozens: '0', second_dozens: '0', third_dozens: '0', note: '',
-  outbound_bill_no: '', checked_by: '',
+  outbound_bill_no: '', checked_by: '', stage_party_name: '',
 };
+
+// THE STAGE PARTY (115): who holds the goods at Processing, Stitching or
+// Packing -- the party whose book the Incoming No is in, and whose Inc No code
+// prints before it. Twins of MSG in backend/src/services/stageParty.service.js,
+// verbatim.
+const RATE_STAGE_WORDS = `${RATE_STAGES.slice(0, -1).join(', ')} or ${RATE_STAGES[RATE_STAGES.length - 1]}`;
+export const PARTY_MSG = {
+  required: 'Stage Party is required',
+  notFound: 'Stage Party not found',
+  inactive: (name) => `${name} is no longer active — pick another party`,
+  notHere: (name, stage) => `${name} does not work at ${stage}`,
+  onlyAt: `A Stage Party applies only at ${RATE_STAGE_WORDS}`,
+  locked: 'This lot has challans out of it — change its Stage Party on the Stitching page',
+};
+
+// Whether the receipt names its Stage Party: a stitching line at a job-work
+// stage. Twin of the gate in receiptPartyCheck on the server.
+export const receiptTakesParty = (line, stage) => isStitchingLine(line) && isRateStage(stage);
+
+const sameName = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+
+// The parties the dropdown offers at a stage: active and tagged for it, plus the
+// one an edited receipt already holds, so a party retired or re-tagged since
+// still shows rather than a blank.
+export function stagePartyOptions(parties, stage, stored = null) {
+  const offered = (parties || []).filter(p => p.is_active && (p.uses || []).includes(stage));
+  const kept = stored && !offered.some(p => sameName(p.name, stored))
+    ? (parties || []).find(p => sameName(p.name, stored)) || { name: stored, inc_code: null, is_active: 0, uses: [] }
+    : null;
+  return kept ? [...offered, kept] : offered;
+}
 
 // Whether this line's article travels the Stitching stages -- the "Goes through
 // Stitching" tick on the outbound product master, riding down on the PO line.
@@ -59,6 +91,52 @@ export const isStitchingLine = (line) => Number(line?.goes_to_stitching) === 1;
 // What a receipt's unit metric means -- dozen, metre, piece or nothing in
 // particular (umKind) -- read off the receipt's own UM, else the line's.
 export const receiptUmKind = (v, line) => umKind(String(v?.unit_metric ?? '').trim() || line?.unit_metric);
+
+// Units compare case-insensitively, as eqMetric does on the server.
+const eqUnit = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+
+// The units a receipt on this line may be counted in (migration 112). Twin of
+// receiptUnitsFor on the server, in the same order: the article's ARRIVAL unit
+// (the Outbound Product List's "Receive in", riding down on the line as
+// receive_unit_metric) first, then the unit the line was ordered in, then on
+// an edit the unit the receipt already has -- so a receipt stays saveable in
+// the unit it was taken in after the master changes.
+export function receiptUnitOptions(line, storedUnit = null) {
+  const out = [];
+  for (const u of [line?.receive_unit_metric, line?.unit_metric, storedUnit]) {
+    if (u && !out.some(m => eqUnit(m, u))) out.push(u);
+  }
+  return out;
+}
+
+// The unit a new receipt starts in: the arrival unit when the article has one
+// (Socks in pcs, fabric in mtr), else the line's.
+export const defaultReceiptUnit = (line) => line?.receive_unit_metric || line?.unit_metric || '';
+
+// Whether the receipt is counted in a unit other than the line's.
+const receiptUnit = (v, line) => String(v?.unit_metric ?? '').trim() || line?.unit_metric || '';
+const inOtherUnit = (v, line) => {
+  const unit = receiptUnit(v, line);
+  return !!unit && !!line?.unit_metric && !eqUnit(unit, line.unit_metric);
+};
+
+// Whether the order's share of the delivery has to be TYPED: counted in
+// another unit that nothing converts (mtr against Taga). Pieces against dozens
+// are worked out. Twin of lineQtyFor's `typed` on the server.
+export const receiptTypesLineQty = (v, line) =>
+  inOtherUnit(v, line) && convertQty(1, receiptUnit(v, line), line.unit_metric) == null;
+
+// What the delivery counts against the line, in the LINE's unit -- the figure
+// the Qty difference measures and the line's Received adds up. The quantity
+// itself when counted in the line's unit, converted when the units convert
+// (3600 pcs is 300 doz), else the typed figure. Null while nothing is typed.
+// Twin of the server's line_qty ?? received_qty.
+export function lineQtyOf(v, line) {
+  const pick = (x) => (x === '' || x == null || !Number.isFinite(Number(x)) ? null : Number(x));
+  if (!inOtherUnit(v, line)) return pick(v?.received_qty);
+  if (receiptTypesLineQty(v, line)) return pick(v?.line_qty);
+  return convertQty(v?.received_qty, receiptUnit(v, line), line.unit_metric);
+}
 
 // Twin of receiptHasMetres on the server, for a line: metres only on a
 // stitching line, and not when it was bought in dozens or pieces.
@@ -88,7 +166,7 @@ export const emptyLine = () => ({
   _key: `new-${Math.random().toString(36).slice(2)}`,
   id: null, mapping: '', category: '', item_name: '', variant: '',
   qty: 1, rate: 0, short: 0, received: 0, receipts: [], unit_metric: '', flags: [],
-  goes_to_stitching: 0,
+  goes_to_stitching: 0, receive_unit_metric: null,
   updated_by_name: '', updated_at: null, deleted_at: null, deleted_by: null,
 });
 
@@ -114,6 +192,9 @@ export function toLineState(l) {
     // stitching stages. Defaulted rather than passed through so a row that
     // predates the flag reads as non-stitching instead of NaN.
     goes_to_stitching: l.goes_to_stitching ?? 0,
+    // The arrival unit a receipt may also be counted in (migration 112). Lost
+    // here, the receipt form would silently offer only the ordered unit.
+    receive_unit_metric: l.receive_unit_metric ?? null,
     updated_by_name: l.updated_by_name, updated_at: l.updated_at,
     deleted_at: l.deleted_at, deleted_by: l.deleted_by,
     receipts: l.receipts || [],
@@ -173,7 +254,8 @@ export const outstandingOf = (line) =>
   Math.max(0, Number(line?.qty || 0) - Number(line?.received || 0) - Number(line?.short || 0));
 
 // What this delivery is over or under by. Negative is short, positive is over,
-// and null while the user has typed nothing.
+// and null while the user has typed nothing. Pass the LINE-unit figure
+// (lineQtyOf), not a quantity counted in another unit.
 export function qtyDifference(receivedQty, line) {
   if (receivedQty === '' || receivedQty == null) return null;
   const n = Number(receivedQty);
@@ -201,7 +283,13 @@ export function offeredQtyDiffAction(difference) {
 // checker stored and is not changing stage -- 053's synthesized rows, which
 // predate Checked By. The server judges a checker only when one is sent or the
 // stage moves.
-export function receiptFieldError(v, { requireBillNo = true, requireChecker = true, line = null } = {}) {
+// `party` carries what the Stage Party check needs: the master list (null
+// while it loads -- only "required" is judged then), the party an edited
+// receipt already holds, and whether the edit moves the stage.
+export function receiptFieldError(v, {
+  requireBillNo = true, requireChecker = true, line = null,
+  party: { parties = null, stored = null, stageMoved = false } = {},
+} = {}) {
   const stitching = isStitchingLine(line);
   const kind = receiptUmKind(v, line);
   const stage = String(v.incoming_stage ?? '').trim();
@@ -223,7 +311,29 @@ export function receiptFieldError(v, { requireBillNo = true, requireChecker = tr
     return 'Warehouse is required';
   }
 
+  // Then who holds the goods there (115), in the slot the server checks it --
+  // straight after the stage. The party it already has, restated, is never
+  // judged: one retired or re-tagged since must not block an unrelated edit.
+  if (receiptTakesParty(line, stage)) {
+    const name = String(v.stage_party_name ?? '').trim();
+    if (!name) return PARTY_MSG.required;
+    const kept = !stageMoved && stored && sameName(stored, name);
+    if (!kept && parties) {
+      const party = parties.find(p => sameName(p.name, name));
+      if (!party) return PARTY_MSG.notFound;
+      if (!party.is_active) return PARTY_MSG.inactive(party.name);
+      if (!(party.uses || []).includes(stage)) return PARTY_MSG.notHere(party.name, stage);
+      if (!String(party.inc_code ?? '').trim()) return noIncCodeMessage(party.name);
+    }
+  }
+
   if (!v.received_qty || Number(v.received_qty) <= 0) return 'Received Qty is required';
+  // The order's share of a delivery counted in a unit nothing converts (112),
+  // in the slot the server checks it: straight after Received Qty.
+  if (receiptTypesLineQty(v, line)) {
+    const lineQtyErr = qtyError(v.line_qty, `Qty in ${line.unit_metric}`);
+    if (lineQtyErr) return lineQtyErr;
+  }
   if (v.received_rate === '' || v.received_rate == null) return 'Billed Rate is required';
   if (!Number.isFinite(Number(v.received_rate)) || Number(v.received_rate) < 0) return 'Billed Rate must be a number >= 0';
   if (tooManyRateDecimals(Number(v.received_rate))) return `Billed Rate can have at most ${RATE_DECIMALS} decimal places`;

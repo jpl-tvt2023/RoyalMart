@@ -20,6 +20,7 @@ import { sortByText } from '../../utils/sort';
 import { usesPickupDate } from '../../utils/pickupDate';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 
 // Row highlight for rows with edits not yet saved (kept in one place so the
 // legend swatch and the actual row colour can't drift apart).
@@ -65,7 +66,7 @@ const buildColumns = (vendorTab) => [
 ];
 
 export default function BuiltyList() {
-  const { canEdit } = useRBAC();
+  const canEdit = useRBAC().canEditPage(PAGE.BUILTY);
 
   const [vendorTabs, setVendorTabs] = useState([]);
   const [vendorTab, setVendorTab] = useSessionState('builty.vendorTab', 'Blinkit');

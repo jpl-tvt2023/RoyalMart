@@ -4,6 +4,7 @@ import toast from 'react-hot-toast';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
 import { formatDateTime } from '../../utils/formatters';
 
@@ -26,11 +27,12 @@ export default function MasterTab({
   listFn, createFn, updateFn, deleteFn,
   extraColumn,
   extraField,
+  editPage = PAGE.MASTERS,
 }) {
-  const { canEdit } = useRBAC();
-  // Master data is open to every logged-in user (add/edit/deactivate); all
+  // Who may add/edit/deactivate (111): edit on the page this tab sits on --
+  // Cities, Vendors & Masters by default, Purchase Config for companies. All
   // changes are audited and viewable via the per-row history.
-  const canAdmin = canEdit;
+  const canAdmin = useRBAC().canEditPage(editPage);
   // # + Name + Last Updated + Status, plus optional extra-field, Parser and
   // Actions columns.
   const colCount = 4 + (extraField ? 1 : 0) + (extraColumn ? 1 : 0) + (canAdmin ? 1 : 0);

@@ -8,9 +8,11 @@ const { pairKey, unitMetricsByPair } = require('../services/outboundProducts.ser
 const {
   moneyError, qtyError, EPSILON, isValidStage, STAGES, countsDozens, DOZEN_STAGES,
   STOCK_STAGE, EXIT_STAGE, CHALLAN_TYPES, GRADE_COLUMNS, isGradedStage, isCheckerStage,
-  umKind, countsInDozens, derivedDozens, receiptHasMetres, receiptStageBlockReason,
+  umKind, countsInDozens, derivedDozens, convertQty, receiptHasMetres, receiptStageBlockReason,
+  isRateStage, holderCodeSql, incomingLabelSql,
 } = require('../services/stitching.service');
 const { userHasRole } = require('../services/userRoles.service');
+const { MSG: PARTY_MSG, pickedPartyError } = require('../services/stageParty.service');
 
 const VALID_STATUSES = ['Open', 'Partially Received', 'Closed'];
 
@@ -28,8 +30,10 @@ const FILTERABLE_STATUSES = [...VALID_STATUSES, 'Deleted'];
 const NONE_SELECTED = '__none_selected__';
 
 // Incoming No is the gate register's NUMBER, digits only (the user,
-// 2026-12-19). The code that prints before it (PNL, PRC...) comes from the
-// stage and is never typed. Free text let one gate entry be keyed several ways
+// 2026-12-19). The code that prints before it is never typed: it is the Stage
+// Party's Inc No code at Processing, Stitching or Packing (VM-41 is Vicky
+// Mhatre's 41st lot, 115), the warehouse's prefix at a warehouse (PNL-387) --
+// see holderCodeSql in stitching.service.js. Free text let one gate entry be keyed several ways
 // (349, PNL349, 349 (MKC-12)), and RAMS, which lists a delivery's lines by it,
 // then saw several deliveries. An older value that isn't a number stays as it
 // is and raises non_numeric_incoming_no until someone corrects it; any save
@@ -205,31 +209,93 @@ function resolveLineMetric(l, idx, umMap, metricsByPair, storedMetric) {
   return { error: `Line ${idx + 1}: "${submitted}" is not a listed unit metric for "${label}"${options}` };
 }
 
-// The unit a receipt is counted in: the one its line was ordered in. On the
-// update path `row` is the receipt joined to its line, so its own stored unit
-// comes first -- an older receipt keeps the unit it was taken in.
+// The unit a receipt is counted in when none is chosen: the one its line was
+// ordered in. On the update path `row` is the receipt joined to its line, so its
+// own stored unit comes first -- an older receipt keeps the unit it was taken in.
 const receiptUnitOf = (row) => row?.unit_metric ?? row?.line_unit_metric ?? null;
+
+// The unit the LINE counts in. On the update path `row` is the receipt joined
+// to its line, carrying the line's as line_unit_metric. A line with no unit of
+// its own (none left on prod) counts in whatever its receipts were taken in.
+const lineUnitOf = (row) => row?.line_unit_metric ?? row?.unit_metric ?? null;
+
+// The units a receipt on this line may be counted in (migration 112):
+//   - the article's ARRIVAL unit, the Outbound Product List's "Receive in"
+//     (receive_unit_metric, read off the line's triple) -- first, because it is
+//     what the form offers first,
+//   - the unit the line was ordered in,
+//   - on an edit, the unit the receipt already has, so clearing or changing the
+//     master's Receive in never leaves a past receipt unsaveable.
+const receiptUnitsFor = (row) => {
+  const stored = row?.line_unit_metric !== undefined ? row?.unit_metric : null;
+  const out = [];
+  for (const u of [row?.receive_unit_metric, lineUnitOf(row), stored]) {
+    if (u && !out.some(m => eqMetric(m, u))) out.push(u);
+  }
+  return out;
+};
+
+// The unit a receipt body chooses, when it is one this receipt may take, else
+// the receipt's own (the line's, on a new one). Sync and silent: it only fixes
+// `kind` -- which figures the receipt asks for -- before the stage is checked.
+// A unit that is not allowed is reported in its own slot, last, by
+// resolveReceiptMetric.
+const chosenReceiptUnit = (body, row) => {
+  const submitted = nonBlank(body?.unit_metric);
+  if (submitted) {
+    const match = receiptUnitsFor(row).find(m => eqMetric(m, submitted));
+    if (match) return match;
+  }
+  return receiptUnitOf(row) ?? submitted;
+};
+
+// Whether a quantity in one unit restates in another without being counted
+// again -- pieces and dozens do, metres and Taga do not (convertQty).
+const unitsConvert = (from, to) => convertQty(1, from, to) != null;
+
+// How much of the ORDER a delivery accounts for, in the line's own unit
+// (migration 112) -- what the line's Received, Pending, status and the Qty
+// difference all count. Returns
+//   { lineQty: null }   counted in the line's unit: received_qty IS the figure,
+//                       and line_qty stays NULL, as on every older receipt,
+//   { lineQty: n }      the units convert (3600 pcs against doz is 300),
+//   { typed: true }     nothing converts them (mtr against Taga) -- the figure
+//                       is counted and typed, as the Taga count always was.
+function lineQtyFor(qty, unit, lineUnit) {
+  if (!unit || !lineUnit || eqMetric(unit, lineUnit)) return { lineQty: null };
+  if (unitsConvert(unit, lineUnit)) return { lineQty: convertQty(qty, unit, lineUnit) };
+  return { typed: true };
+}
 
 // The unit a RECEIPT was counted in, stored on the receipt (migration 084).
 //
-// It is the line's, and nothing else. 084 let a receipt pick any unit the
-// article was listed under, but a delivery counted in a different unit from
-// the one ordered changes what its quantity means -- and with the UM deciding
-// whether goods count metres or dozens, it would change which figures the
-// receipt asks for too. The client asked for it to be fixed to the order. Not
-// one receipt had ever used a different unit.
+// 084 let a receipt pick any unit the article was listed under, and was then
+// narrowed, at the client's request, to the line's unit alone: a delivery
+// counted in another unit changed what its quantity meant, and nothing
+// converted it back. Migration 112 reverses that on the client's word, for
+// articles that arrive and are billed in a different unit from the one ordered
+// (Socks in pcs against doz, fabric in mtr against Taga). What made it unsafe is
+// now handled: the line counts each receipt through line_qty, in its own unit.
+// The allowed units are receiptUnitsFor's, and nothing else.
 //
-// The line's unit in any casing is accepted and stored as the line has it.
-// Only a line with no unit at all (none left on prod) still resolves a
-// supplied unit against the published list, so such a line stays receivable.
+// Any allowed unit in any casing is accepted and stored as listed. Only a line
+// with no unit at all (none left on prod) still resolves a supplied unit
+// against the published list, so such a line stays receivable.
 //
 // Returns { metric } or { error }.
 async function resolveReceiptMetric(submittedRaw, line) {
   const submitted = String(submittedRaw ?? '').trim();
   const fixed = receiptUnitOf(line);
   if (fixed) {
-    if (!submitted || eqMetric(fixed, submitted)) return { metric: fixed };
-    return { error: `A receipt is counted in the unit the line was ordered in (${fixed})` };
+    if (!submitted) return { metric: fixed };
+    const match = receiptUnitsFor(line).find(m => eqMetric(m, submitted));
+    if (match) return { metric: match };
+    const lineUnit = lineUnitOf(line);
+    return {
+      error: line?.receive_unit_metric
+        ? `A receipt is counted in ${line.receive_unit_metric} or in the unit the line was ordered in (${lineUnit})`
+        : `A receipt is counted in the unit the line was ordered in (${lineUnit})`,
+    };
   }
   const [umMap, metricsByPair] = await Promise.all([catalogUnitMetrics(), unitMetricsByPair()]);
   // line_unit_metric is set on the update path, where `line` is the receipt row
@@ -306,6 +372,18 @@ const isStitchingLine = (line) => Number(line?.goes_to_stitching) === 1;
 const STITCHING_SQL = `COALESCE((SELECT op.goes_to_stitching FROM outbound_products op
                               WHERE op.category = l.category AND op.item_name = l.item_name
                                 AND op.unit_metric = l.unit_metric), 0)`;
+
+// The article's arrival unit, the Outbound Product List's "Receive in"
+// (migration 112), read off the same triple -- NULL when it arrives in the unit
+// it is ordered in. A receipt may be counted in it (receiptUnitsFor).
+const RECEIVE_UNIT_SQL = `(SELECT op.receive_unit_metric FROM outbound_products op
+                            WHERE op.category = l.category AND op.item_name = l.item_name
+                              AND op.unit_metric = l.unit_metric)`;
+
+// What a line has received, in its own unit: each live receipt's line_qty when
+// it was counted in another unit (migration 112), else its received_qty.
+const RECEIVED_SQL = `COALESCE((SELECT SUM(COALESCE(r.line_qty, r.received_qty)) FROM outbound_po_line_receipts r
+                                 WHERE r.line_id = l.id AND r.deleted_at IS NULL), 0)`;
 
 const nonBlank = (v) => (v != null && String(v).trim() !== '' ? String(v).trim() : null);
 
@@ -420,6 +498,42 @@ function receiptStageError(body, { requireAll, line, kind }) {
   return null;
 }
 
+// THE STAGE PARTY, checked straight after the stage (115): who holds the goods
+// at Processing, Stitching or Packing, and so whose book the Incoming No is in
+// -- the code printed before it is that party's Inc No code. Required there on
+// a new receipt, and on an edit that moves the receipt into such a stage; an
+// edit that restates the party it already has keeps it unchecked, so a party
+// retired or re-tagged since does not block an unrelated correction. Anywhere
+// else a receipt takes none. A new party is refused once challans have gone
+// out of the lot: the sender model keeps every challan's party one value with
+// the lot's, and the Stitching page's Stage Party cell is what moves both.
+// Twin of the Stage Party check in receiptFieldError on the client.
+//
+// Returns { error } or { name } -- the party to store, its master spelling, or
+// undefined when the edit leaves the stored one as it is.
+async function receiptPartyCheck(body, { requireAll, line, receipt = null }) {
+  const present = (k) => Object.prototype.hasOwnProperty.call(body || {}, k);
+  const stage = present('incoming_stage') ? nonBlank(body.incoming_stage) : (receipt?.incoming_stage ?? null);
+  const sent = present('stage_party_name');
+  const name = sent ? nonBlank(body.stage_party_name) : null;
+  if (!isStitchingLine(line) || !isRateStage(stage)) {
+    if (name) return { error: PARTY_MSG.onlyAt };
+    return {};
+  }
+  const stageMoved = !!receipt && (stage || null) !== (receipt.incoming_stage || null);
+  if (!sent) return requireAll || stageMoved ? { error: PARTY_MSG.required } : {};
+  const kept = receipt && !stageMoved && name
+    && String(receipt.stage_party_name ?? '').toLowerCase() === name.toLowerCase();
+  if (kept) return {};
+  const [canonical, error] = await pickedPartyError(name, stage);
+  if (error) return { error };
+  if (receipt && !stageMoved) {
+    const { challans } = await forwardedFromReceipt(receipt.id);
+    if (challans > 0) return { error: PARTY_MSG.locked };
+  }
+  return { name: canonical };
+}
+
 // Whether a receipt is checked over by a Warehouse POC, as it is received.
 //
 // Goods that never reach the Stitching page -- packaging, barcodes, anything
@@ -483,12 +597,25 @@ function qtyDiffAction(body, qtyDiff) {
   return [raw, null];
 }
 
-async function validateReceiptFields(body, { requireAll, line, kind = null }) {
+async function validateReceiptFields(body, { requireAll, line, kind = null, unit = null }) {
   const present = (k) => Object.prototype.hasOwnProperty.call(body || {}, k);
   const blank = (v) => v == null || v === '';
   // bill_no is stored trimmed-or-NULL, so a whitespace-only value would slip
   // past blank() and then persist as NULL. Test it post-trim.
   const blankText = (v) => v == null || String(v).trim() === '';
+
+  // THE ORDER'S SHARE of a delivery counted in another unit (migration 112),
+  // right after Received Qty -- the form puts it beside that box. Only where
+  // nothing converts the two units (mtr against Taga): pieces against dozens
+  // are worked out by the server, and a value sent then is ignored. Asked on a
+  // new receipt, and on an edit that sends it or that moves a receipt into
+  // such a unit (no figure stored yet). `line` is the stored receipt on an
+  // update, so its line_qty is the one already held.
+  const lineUnit = lineUnitOf(line);
+  if (lineQtyFor(1, unit, lineUnit).typed && (present('line_qty') || line?.line_qty == null)) {
+    const err = qtyError(body?.line_qty, `Qty in ${lineUnit}`);
+    if (err) return err;
+  }
 
   if (requireAll || present('received_rate')) {
     if (blank(body?.received_rate)) return 'Billed Rate is required';
@@ -721,17 +848,20 @@ async function forwardedFromReceipt(receiptId, client) {
   const executor = client || db;
   const { rows } = await executor.execute({
     sql: `SELECT COALESCE(SUM(sent_qty), 0) AS sent, COALESCE(SUM(sent_dozens), 0) AS sent_dozens,
-                 COUNT(*) AS n
+                 COUNT(*) AS n,
+                 COALESCE(SUM(CASE WHEN write_off_reason IS NULL THEN 1 ELSE 0 END), 0) AS challans
           FROM stitching_entries
           WHERE parent_receipt_id = ? AND deleted_at IS NULL`,
     args: [receiptId],
   });
   // Metres out of a receipt at Processing, dozens out of one bought in at a
   // stage that already counts dozens -- whichever applies, the other is 0.
+  // `challans` leaves out write-offs, which carry no sender to keep in step.
   return {
     sent: Number(rows[0]?.sent) || 0,
     sentDozens: Number(rows[0]?.sent_dozens) || 0,
     count: Number(rows[0]?.n) || 0,
+    challans: Number(rows[0]?.challans) || 0,
   };
 }
 
@@ -767,8 +897,9 @@ async function fetchLines(poIds, { withReceipts = false, includeDeleted = false,
                  l.unit_metric,
                  l.updated_by, l.updated_at, l.deleted_by, l.deleted_at,
                  ub.name AS updated_by_name,
-                 COALESCE((SELECT SUM(r.received_qty) FROM outbound_po_line_receipts r
-                           WHERE r.line_id = l.id AND r.deleted_at IS NULL), 0) AS received,
+                 ${RECEIVED_SQL} AS received,
+                 -- The arrival unit a receipt may also be counted in (112).
+                 ${RECEIVE_UNIT_SQL} AS receive_unit_metric,
                  -- Whether this article travels the Stitching page. Resolved by
                  -- the (category, item_name, unit_metric) triple because a line
                  -- carries those denormalised and no product id -- the same
@@ -788,7 +919,7 @@ async function fetchLines(poIds, { withReceipts = false, includeDeleted = false,
     const receiptDeletedClause = includeDeleted ? '' : 'AND r.deleted_at IS NULL';
     const { rows: receipts } = await executor.execute({
       sql: `SELECT r.id, r.line_id, r.received_qty, r.received_rate, r.bill_no,
-                   r.checked_by, r.incoming_no, r.unit_metric, r.qty_in_metres, r.received_dozens,
+                   r.checked_by, r.incoming_no, r.unit_metric, r.line_qty, r.qty_in_metres, r.received_dozens,
                    r.qty_diff_action, r.qty_diff_reason,
                    r.process_rate, r.incoming_prefix_id,
                    r.fresh_dozens, r.second_dozens, r.third_dozens, r.note,
@@ -796,6 +927,14 @@ async function fetchLines(poIds, { withReceipts = false, includeDeleted = false,
                    -- A receipt booked straight into Third Party has no prefix,
                    -- and its stage is held on the receipt itself (091).
                    sp.prefix AS incoming_prefix, COALESCE(sp.stage, r.direct_stage) AS incoming_stage,
+                   -- The Incoming No as every screen prints it (115): the Stage
+                   -- Party's code or the warehouse's prefix, then the number.
+                   ${incomingLabelSql(holderCodeSql('COALESCE(sp.stage, r.direct_stage)', 'sp.prefix', 'hp.inc_code'), 'r.incoming_no')} AS incoming_label,
+                   -- Live challans out of the lot. Its Stage Party moves with
+                   -- them, so the receipt form leaves it to the Stitching page.
+                   (SELECT COUNT(*) FROM stitching_entries se
+                     WHERE se.parent_receipt_id = r.id AND se.deleted_at IS NULL
+                       AND se.write_off_reason IS NULL) AS challans_out,
                    -- Which warehouse. A stitching receipt at the Warehouse stage
                    -- reads it off its prefix, never stored on the lot (096). One
                    -- for goods off the Stitching page holds its own (107). Only
@@ -823,6 +962,7 @@ async function fetchLines(poIds, { withReceipts = false, includeDeleted = false,
             LEFT JOIN users kb ON kb.id = r.checked_by
             LEFT JOIN stitching_prefixes sp ON sp.id = r.incoming_prefix_id
             LEFT JOIN warehouses w ON w.id = COALESCE(sp.warehouse_id, r.warehouse_id)
+            LEFT JOIN stitching_parties hp ON hp.name = r.stage_party_name COLLATE NOCASE
             WHERE r.line_id IN (${rPlaceholders}) ${receiptDeletedClause}
             ORDER BY r.line_id, r.created_at, r.id`,
       args: lineIds,
@@ -1206,8 +1346,7 @@ async function update(req, res, next) {
       // computeLineStatus needs all three to say whether a line is still Open.
       const { rows: activeLines } = await db.execute({
         sql: `SELECT l.id, l.line_no, l.category, l.item_name, l.variant, l.qty, l.rate, l.unit_metric, l.short,
-                     COALESCE((SELECT SUM(r.received_qty) FROM outbound_po_line_receipts r
-                               WHERE r.line_id = l.id AND r.deleted_at IS NULL), 0) AS received
+                     ${RECEIVED_SQL} AS received
               FROM outbound_po_lines l WHERE l.po_id = ? AND l.deleted_at IS NULL`,
         args: [id],
       });
@@ -1451,8 +1590,8 @@ async function createReceipt(req, res, next) {
     // closed-line gate below needs no extra round trip.
     const { rows: lineRows } = await db.execute({
       sql: `SELECT l.id, l.category, l.item_name, l.variant, l.qty, l.short, l.rate, l.unit_metric,
-                   COALESCE((SELECT SUM(r.received_qty) FROM outbound_po_line_receipts r
-                             WHERE r.line_id = l.id AND r.deleted_at IS NULL), 0) AS received,
+                   ${RECEIVED_SQL} AS received,
+                   ${RECEIVE_UNIT_SQL} AS receive_unit_metric,
                    ${STITCHING_SQL} AS goes_to_stitching
             FROM outbound_po_lines l
             WHERE l.id = ? AND l.po_id = ? AND l.deleted_at IS NULL`,
@@ -1467,20 +1606,26 @@ async function createReceipt(req, res, next) {
       return res.status(400).json({ message: 'This line is already Closed — no further receipts can be added' });
     }
 
-    // What the delivery's unit means (umKind) -- the line's, which is the only
-    // unit a receipt can be counted in. Decides which figures are still to be asked.
-    const kind = umKind(line.unit_metric ?? nonBlank(req.body?.unit_metric));
+    // The unit this delivery is counted in -- the line's, or the article's
+    // arrival unit (migration 112) -- and what it means (umKind), which decides
+    // which figures are still to be asked: a delivery in mtr IS its metres.
+    const chosenUnit = chosenReceiptUnit(req.body, line);
+    const kind = umKind(chosenUnit);
 
     // The stage first: the form asks for it first, because everything below
     // reshapes to it.
     const stageError = receiptStageError(req.body, { requireAll: true, line, kind });
     if (stageError) return res.status(400).json({ message: stageError });
+    // Then who holds the goods there, the party whose book the number is in.
+    const partyCheck = await receiptPartyCheck(req.body, { requireAll: true, line });
+    if (partyCheck.error) return res.status(400).json({ message: partyCheck.error });
+    const stageParty = partyCheck.name ?? null;
 
     const receivedQty = Number(req.body?.received_qty);
     if (!Number.isFinite(receivedQty) || receivedQty <= 0) {
       return res.status(400).json({ message: 'Received Qty must be a number > 0' });
     }
-    const validationError = await validateReceiptFields(req.body, { requireAll: true, line, kind });
+    const validationError = await validateReceiptFields(req.body, { requireAll: true, line, kind, unit: chosenUnit });
     if (validationError) return res.status(400).json({ message: validationError });
     const receivedRate = Number(req.body.received_rate);
     const billNo = req.body?.bill_no != null ? (String(req.body.bill_no).trim() || null) : null;
@@ -1520,13 +1665,20 @@ async function createReceipt(req, res, next) {
     const pairError = incomingPairError(incomingNo, prefixId);
     if (pairError) return res.status(400).json({ message: pairError });
 
-    // The unit this delivery was counted in: the line's (resolveReceiptMetric).
+    // The unit this delivery was counted in: the line's unless the arrival unit
+    // was picked (resolveReceiptMetric).
     let unitMetric = line.unit_metric;
     if (req.body?.unit_metric != null && String(req.body.unit_metric).trim() !== '') {
       const { metric, error: metricError } = await resolveReceiptMetric(req.body.unit_metric, line);
       if (metricError) return res.status(400).json({ message: metricError });
       unitMetric = metric;
     }
+
+    // What the delivery counts against the line, in the line's unit (112).
+    // NULL when counted in the line's own unit: received_qty is the figure.
+    const lineQtyRule = lineQtyFor(receivedQty, unitMetric, line.unit_metric);
+    const lineQty = lineQtyRule.typed ? Number(req.body.line_qty) : lineQtyRule.lineQty;
+    const orderQty = lineQty ?? receivedQty;
 
     // Fabric only, and the number a Processing lot counts in. A UM that IS
     // metres says so itself, so Received Qty is copied across. Anything bought
@@ -1557,9 +1709,10 @@ async function createReceipt(req, res, next) {
     const note = req.body?.note != null ? (String(req.body.note).trim() || null) : null;
 
     // Against what was still due when this delivery was entered, not against the
-    // whole order -- a part delivery is not a shortfall.
+    // whole order -- a part delivery is not a shortfall. In the line's unit: a
+    // delivery counted in another unit is measured by what it counts (112).
     const outstanding = outstandingOf(line, line.received);
-    const qtyDiff = Math.round((receivedQty - outstanding) * 100) / 100;
+    const qtyDiff = Math.round((orderQty - outstanding) * 100) / 100;
     const [diffAction, diffError] = qtyDiffAction(req.body, qtyDiff);
     if (diffError) return res.status(400).json({ message: diffError });
     const diffReason = diffAction ? String(req.body.qty_diff_reason).trim() : null;
@@ -1577,15 +1730,15 @@ async function createReceipt(req, res, next) {
       const { rows: inserted } = await tx.execute({
         sql: `INSERT INTO outbound_po_line_receipts (line_id, received_qty, received_rate, bill_no, checked_by, incoming_no,
                 process_rate, incoming_prefix_id, warehouse_id, direct_stage, outbound_bill_no,
-                unit_metric, qty_in_metres, received_dozens,
-                fresh_dozens, second_dozens, third_dozens, note,
+                unit_metric, line_qty, qty_in_metres, received_dozens,
+                fresh_dozens, second_dozens, third_dozens, note, stage_party_name,
                 qty_diff_action, qty_diff_reason, closed_at, closed_by, created_by, updated_by)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                       ${closesOnSave ? "datetime('now')" : 'NULL'}, ?, ?, ?) RETURNING id`,
         args: [lineId, receivedQty, receivedRate, billNo, checkedBy, incomingNo,
           processRate, prefixId, ownWarehouseId, directStage, outboundBillNo,
-          unitMetric, qtyInMetres, receivedDozens,
-          grades.fresh_dozens, grades.second_dozens, grades.third_dozens, note,
+          unitMetric, lineQty, qtyInMetres, receivedDozens,
+          grades.fresh_dozens, grades.second_dozens, grades.third_dozens, note, stageParty,
           diffAction, diffReason, closesOnSave ? req.user.id : null, req.user.id, req.user.id],
       });
 
@@ -1594,7 +1747,7 @@ async function createReceipt(req, res, next) {
       // when everyone knows it is finished, so there is only ever one number for
       // "never coming" -- the reason for it lives on the receipt above.
       if (diffAction === 'write_off') {
-        const shortfall = Math.round((outstanding - receivedQty) * 100) / 100;
+        const shortfall = Math.round((outstanding - orderQty) * 100) / 100;
         await tx.execute({
           sql: `UPDATE outbound_po_lines SET short = COALESCE(short, 0) + ?,
                   updated_by = ?, updated_at = datetime('now') WHERE id = ?`,
@@ -1614,7 +1767,7 @@ async function createReceipt(req, res, next) {
         client: tx,
         userId: req.user.id,
         actionType: 'OUTBOUND_PO_LINE_RECEIPT_CREATE',
-        description: `Added receipt of ${receivedQty} on line "${line.category} - ${line.item_name}${line.variant ? ` - ${line.variant}` : ''}"${billNo ? `, bill #${billNo}` : ''} @ ${receivedRate}${incomingNo != null ? `, incoming #${incomingNo}` : ''} (PO ${padOrderNo(id)})`
+        description: `Added receipt of ${receivedQty}${lineQty != null ? ` ${unitMetric} (= ${lineQty} ${line.unit_metric})` : ''} on line "${line.category} - ${line.item_name}${line.variant ? ` - ${line.variant}` : ''}"${billNo ? `, bill #${billNo}` : ''} @ ${receivedRate}${incomingNo != null ? `, incoming #${incomingNo}` : ''} (PO ${padOrderNo(id)})`
           + (ownWarehouseId != null ? `, received at ${warehouseName}` : '')
           + (closesOnSave ? `, received straight into ${warehouseName || STOCK_STAGE} and closed` : '')
           + (thirdParty ? `, sold straight on to a third party against outbound bill #${outboundBillNo}` : ''),
@@ -1639,7 +1792,7 @@ async function updateReceipt(req, res, next) {
     const { rows: receiptRows } = await db.execute({
       sql: `SELECT r.id, r.received_qty, r.received_rate, r.bill_no, r.checked_by, r.incoming_no,
                    r.process_rate, r.incoming_prefix_id, r.qty_in_metres,
-                   r.received_dozens, r.unit_metric, r.closed_at,
+                   r.received_dozens, r.unit_metric, r.line_qty, r.closed_at,
                    r.fresh_dozens, r.second_dozens, r.third_dozens, r.note,
                    r.stage_party_name, r.stage_rate, r.direct_stage, r.outbound_bill_no,
                    COALESCE(sp.stage, r.direct_stage) AS incoming_stage,
@@ -1649,6 +1802,7 @@ async function updateReceipt(req, res, next) {
                    -- stitching branches below compare against.
                    r.warehouse_id AS own_warehouse_id, ow.name AS own_warehouse_name,
                    l.category, l.item_name, l.variant, l.unit_metric AS line_unit_metric,
+                   ${RECEIVE_UNIT_SQL} AS receive_unit_metric,
                    ${STITCHING_SQL} AS goes_to_stitching
             FROM outbound_po_line_receipts r
             JOIN outbound_po_lines l ON l.id = r.line_id
@@ -1663,19 +1817,24 @@ async function updateReceipt(req, res, next) {
 
     const has = (k) => Object.prototype.hasOwnProperty.call(req.body || {}, k);
 
-    // The unit this delivery is counted in, as a kind (umKind). It cannot change
-    // on an edit (resolveReceiptMetric), so it is the receipt's own.
-    const kind = umKind(receiptUnitOf(receipt) ?? nonBlank(req.body.unit_metric));
+    // The unit this delivery is counted in, and what it means (umKind). An edit
+    // may move it between the units the receipt may take (receiptUnitsFor,
+    // migration 112) -- the line's and the article's arrival unit -- else it is
+    // the receipt's own.
+    const chosenUnit = chosenReceiptUnit(req.body, receipt);
+    const kind = umKind(chosenUnit);
 
     const stageError = receiptStageError(req.body, { requireAll: false, line: receipt, kind });
     if (stageError) return res.status(400).json({ message: stageError });
+    const partyCheck = await receiptPartyCheck(req.body, { requireAll: false, line: receipt, receipt });
+    if (partyCheck.error) return res.status(400).json({ message: partyCheck.error });
 
     let nextQty = receipt.received_qty;
     if (has('received_qty')) {
       nextQty = Number(req.body.received_qty);
       if (!Number.isFinite(nextQty) || nextQty <= 0) return res.status(400).json({ message: 'Received Qty must be a number > 0' });
     }
-    const validationError = await validateReceiptFields(req.body, { requireAll: false, line: receipt, kind });
+    const validationError = await validateReceiptFields(req.body, { requireAll: false, line: receipt, kind, unit: chosenUnit });
     if (validationError) return res.status(400).json({ message: validationError });
 
     const nextRate = has('received_rate') ? Number(req.body.received_rate) : receipt.received_rate;
@@ -1821,24 +1980,37 @@ async function updateReceipt(req, res, next) {
     if (has('note')) nextNote = req.body.note != null ? (String(req.body.note).trim() || null) : null;
 
     // The lot's Stage Party and Rate belong to the stage it sits at, so a receipt
-    // moved to another stage starts without them. Only reachable while nothing
-    // has been sent out of it -- the stage guard below refuses the move
-    // otherwise -- so no challan is left disagreeing with its lot.
-    const nextStageParty = stageMoved ? null : receipt.stage_party_name;
+    // moved to another stage starts without them -- or with the party the edit
+    // names, which a move into Processing, Stitching or Packing must (115). Only
+    // reachable while nothing has been sent out of it -- the stage guard below
+    // refuses the move otherwise -- so no challan is left disagreeing with its lot.
+    const nextStageParty = partyCheck.name !== undefined ? partyCheck.name
+      : stageMoved ? null : receipt.stage_party_name;
     const nextStageRate = stageMoved ? null : receipt.stage_rate;
 
     const pairError = incomingPairError(nextIncomingNo, nextPrefixId);
     if (pairError) return res.status(400).json({ message: pairError });
 
-    // The receipt keeps the unit it was taken in -- an older row that predates
-    // migration 084 and still has none takes its line's, which is what the read
-    // path shows anyway. An edit naming a different unit is refused.
+    // The receipt keeps the unit it was taken in unless the edit picks another
+    // it may take -- an older row that predates migration 084 and still has
+    // none takes its line's, which is what the read path shows anyway. Any
+    // other unit is refused (resolveReceiptMetric).
     let nextUnitMetric = receiptUnitOf(receipt);
     if (has('unit_metric') && nonBlank(req.body.unit_metric)) {
       const { metric, error: metricError } = await resolveReceiptMetric(req.body.unit_metric, receipt);
       if (metricError) return res.status(400).json({ message: metricError });
       nextUnitMetric = metric;
     }
+    const unitMoved = !eqMetric(nextUnitMetric, receiptUnitOf(receipt));
+
+    // What the delivery counts against the line, in the line's unit (112),
+    // following the quantity and the unit on every edit: NULL back in the
+    // line's own unit, worked out for pieces against dozens, and otherwise the
+    // typed figure -- the one sent, or the one stored (validation asked for one
+    // when there was none).
+    const lineQtyRule = lineQtyFor(nextQty, nextUnitMetric, receipt.line_unit_metric ?? nextUnitMetric);
+    const nextLineQty = !lineQtyRule.typed ? lineQtyRule.lineQty
+      : has('line_qty') ? Number(req.body.line_qty) : receipt.line_qty;
 
     // Guards against re-cutting the ground under lots already forwarded on the
     // Stitching page. Both are only reachable once something has been forwarded,
@@ -1869,8 +2041,9 @@ async function updateReceipt(req, res, next) {
     // What the Stitching page counts is the METRES for fabric, so that is what
     // cannot be cut below the lots already sent out of it. received_qty is taga
     // and keeps its own guard for the legacy rows that predate the split. A
-    // unit in metres moves the metres with the quantity, so it is guarded too.
-    if ((has('qty_in_metres') || (metresFromQty && has('received_qty'))) && isStitchingLine(receipt)) {
+    // unit in metres moves the metres with the quantity, so it is guarded too --
+    // as is a move INTO metres, which makes the quantity the metres (112).
+    if ((has('qty_in_metres') || (metresFromQty && (has('received_qty') || unitMoved))) && isStitchingLine(receipt)) {
       const { sent } = await forwardedFromReceipt(receiptId);
       if (sent - Number(nextQtyInMetres || 0) > EPSILON) {
         return res.status(400).json({
@@ -1911,7 +2084,7 @@ async function updateReceipt(req, res, next) {
     // short already absorbed. Corrections go through the inline Short cell on
     // the line, which is what updateLineShort is for.
     const RECEIPT_FIELDS = ['received_qty', 'received_rate', 'bill_no', 'checked_by', 'incoming_no',
-      'process_rate', 'incoming_prefix_id', 'unit_metric', 'qty_in_metres',
+      'process_rate', 'incoming_prefix_id', 'unit_metric', 'line_qty', 'qty_in_metres',
       'received_dozens', 'fresh_dozens', 'second_dozens', 'third_dozens', 'note',
       'stage_party_name', 'stage_rate', 'direct_stage', 'outbound_bill_no'];
     const changes = diffFields(receipt, {
@@ -1919,6 +2092,7 @@ async function updateReceipt(req, res, next) {
       checked_by: nextCheckedBy, incoming_no: nextIncomingNo,
       process_rate: nextProcessRate,
       incoming_prefix_id: nextPrefixId, unit_metric: nextUnitMetric,
+      line_qty: nextLineQty,
       qty_in_metres: nextQtyInMetres,
       received_dozens: nextReceivedDozens,
       ...nextGrades,
@@ -1972,12 +2146,12 @@ async function updateReceipt(req, res, next) {
         await tx.execute({
           sql: `UPDATE outbound_po_line_receipts SET received_qty = ?, received_rate = ?, bill_no = ?,
                   checked_by = ?, incoming_no = ?, process_rate = ?,
-                  incoming_prefix_id = ?, warehouse_id = ?, unit_metric = ?, qty_in_metres = ?, received_dozens = ?,
+                  incoming_prefix_id = ?, warehouse_id = ?, unit_metric = ?, line_qty = ?, qty_in_metres = ?, received_dozens = ?,
                   fresh_dozens = ?, second_dozens = ?, third_dozens = ?, note = ?,
                   stage_party_name = ?, stage_rate = ?, direct_stage = ?, outbound_bill_no = ?,
                   updated_by = ?, updated_at = datetime('now') WHERE id = ?`,
           args: [nextQty, nextRate, nextBillNo, nextCheckedBy, nextIncomingNo,
-            nextProcessRate, nextPrefixId, nextOwnWarehouseId, nextUnitMetric,
+            nextProcessRate, nextPrefixId, nextOwnWarehouseId, nextUnitMetric, nextLineQty,
             nextQtyInMetres, nextReceivedDozens,
             nextGrades.fresh_dozens, nextGrades.second_dozens, nextGrades.third_dozens, nextNote,
             nextStageParty, nextStageRate, nextDirectStage, nextOutboundBillNo,
@@ -2092,4 +2266,7 @@ async function restoreReceipt(req, res, next) {
 module.exports = {
   list, getItemNameCounts, getOne, create, update, remove, restore,
   updateLineShort, createReceipt, updateReceipt, deleteReceipt, restoreReceipt,
+  // What a line has received in its own unit, correlated on `l` -- read by the
+  // Stock Status page's On order list (114), so "received" means one thing.
+  RECEIVED_SQL,
 };

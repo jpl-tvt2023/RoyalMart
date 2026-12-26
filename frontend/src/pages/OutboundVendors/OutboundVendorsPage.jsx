@@ -7,6 +7,7 @@ import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import BulkUploadModal from '../products/BulkUploadModal';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
 import { formatDateTime } from '../../utils/formatters';
 import { sortByText } from '../../utils/sort';
@@ -44,10 +45,9 @@ const uploadConfig = {
 };
 
 export default function OutboundVendorsPage() {
-  const { canEdit } = useRBAC();
-  // Master data is open to every logged-in user (add/edit/deactivate); all
-  // changes are audited and viewable via the per-row history, same as the
-  // inbound Vendors master under Configurations.
+  const canEdit = useRBAC().canEditPage(PAGE.OUTBOUND_VENDORS);
+  // Edit on Outbound Vendors (111) adds/edits/deactivates; all changes are
+  // audited and viewable via the per-row history.
   const canAdmin = canEdit;
   const colCount = 5 + (canAdmin ? 1 : 0);
 

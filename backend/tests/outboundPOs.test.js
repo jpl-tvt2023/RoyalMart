@@ -10,6 +10,13 @@ let warehousePocId;
 // The warehouse migration 096 seeded. A receipt booked into the Warehouse stage
 // names one, and every test here means this one unless it says otherwise.
 let panchalId;
+// The coded party a receipt at Processing, Stitching or Packing is booked under
+// unless a test names its own: the Stage Party is asked there, and the Incoming
+// No is a number in its book (115).
+let holderName;
+const JOB_STAGES = ['Processing', 'Stitching', 'Packing'];
+const withParty = (body) => (JOB_STAGES.includes(body?.incoming_stage) && body.stage_party_name === undefined
+  ? { ...body, stage_party_name: holderName } : body);
 let uidCounter = 0;
 const uid = () => `${Date.now()}-${uidCounter++}`;
 // A unique Incoming No: the gate register's number is digits only (2026-12-19).
@@ -54,7 +61,7 @@ function receiptBody(overrides = {}) {
   const body = { received_qty: 1, received_rate: 10, checked_by: warehousePocId, bill_no: 'B-DEF', ...overrides };
   if ((body.incoming_stage === 'Warehouse' || body.incoming_stage === undefined)
       && body.warehouse_id === undefined) body.warehouse_id = panchalId;
-  return body;
+  return withParty(body);
 }
 
 function postReceipt(poId, lineId, body) {
@@ -119,6 +126,12 @@ beforeAll(async () => {
   warehousePocId = adminUserId;
   const { rows: seeded } = await db.execute("SELECT id FROM warehouses WHERE name = 'Panchal'");
   panchalId = Number(seeded[0].id);
+
+  const code = `Q${Array.from({ length: 4 }, () => String.fromCharCode(65 + Math.floor(Math.random() * 26))).join('')}`;
+  const holder = await request(app).post('/api/configurations/stitching-parties')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ name: `Holder ${uid()}`, inc_code: code, uses: JOB_STAGES });
+  holderName = holder.body.name;
 
   const active = await request(app)
     .post('/api/configurations/companies')
@@ -1275,7 +1288,7 @@ describe('Outbound POs API', () => {
       const [lineId] = await lineIdsOf(po.body.id);
       const created = await rawPost(po.body.id, lineId, body({
         received_qty: 50, incoming_no: gateNo(), incoming_stage: 'Processing', qty_in_metres: 200,
-        warehouse_id: panchalId,
+        warehouse_id: panchalId, stage_party_name: holderName,
       }));
       expect(created.status).toBe(201);
       expect(await storedWarehouse(created.body.id)).toBeNull();
@@ -1358,6 +1371,102 @@ describe('Outbound POs API', () => {
     const getPO = (poId) => request(app).get(`/api/outbound-pos/${poId}`)
       .set('Authorization', `Bearer ${token}`);
     const lineOf = async (poId) => (await getPO(poId)).body.lines[0];
+
+    // THE STAGE PARTY (115): who holds the goods at Processing, Stitching or
+    // Packing -- the party whose book the Incoming No is in. Its Inc No code
+    // prints before the number, so it must have one.
+    describe('the Stage Party', () => {
+      const partyApi = (body) => request(app).post('/api/configurations/stitching-parties')
+        .set('Authorization', `Bearer ${token}`).send(body);
+      const code = () => `Q${Array.from({ length: 4 }, () => String.fromCharCode(65 + Math.floor(Math.random() * 26))).join('')}`;
+      const patch = (poId, lineId, id, body) => request(app)
+        .patch(`/api/outbound-pos/${poId}/lines/${lineId}/receipts/${id}`)
+        .set('Authorization', `Bearer ${token}`).send(body);
+      // The challan test below leaves a stitching_entries row pointing at its
+      // receipt, which would block the next test's reset of the receipts table.
+      afterEach(async () => { await db.execute('DELETE FROM stitching_entries'); });
+
+      test('is required at a job-work stage, checked straight after the stage', async () => {
+        const { poId, lineId } = await fabricLine();
+        const res = await postReceipt(poId, lineId, fabricBody({ stage_party_name: '', received_qty: '' }));
+        expect(res.status).toBe(400);
+        expect(res.body.message).toBe('Stage Party is required');
+      });
+
+      test('must be a known, active party, tagged for the stage, with an Inc No code', async () => {
+        const { poId, lineId } = await fabricLine();
+        const at = async (name) => (await postReceipt(poId, lineId, fabricBody({ stage_party_name: name }))).body.message;
+        expect(await at(`Nobody ${uid()}`)).toBe('Stage Party not found');
+
+        const stitcher = (await partyApi({ name: `Stitcher ${uid()}`, inc_code: code(), uses: ['Stitching'] })).body;
+        expect(await at(stitcher.name)).toBe(`${stitcher.name} does not work at Processing`);
+
+        const uncoded = (await partyApi({ name: `Dyer ${uid()}`, uses: ['Processing'] })).body;
+        expect(await at(uncoded.name))
+          .toBe(`${uncoded.name} has no Inc No code — set one in Admin → Purchase Config → Stitching Parties`);
+
+        const retired = (await partyApi({ name: `Gone ${uid()}`, inc_code: code(), uses: ['Processing'] })).body;
+        await request(app).delete(`/api/configurations/stitching-parties/${retired.id}`)
+          .set('Authorization', `Bearer ${token}`);
+        expect(await at(retired.name)).toBe(`${retired.name} is no longer active — pick another party`);
+      });
+
+      test('is stored in the master spelling and prints its code before the number', async () => {
+        const { poId, lineId } = await fabricLine();
+        const vm = (await partyApi({ name: `Vicky ${uid()}`, inc_code: code(), uses: ['Packing'] })).body;
+        const no = gateNo();
+        const res = await postReceipt(poId, lineId, fabricBody({
+          incoming_stage: 'Packing', incoming_no: no, received_dozens: 20, fresh_dozens: 20,
+          stage_party_name: vm.name.toUpperCase(),
+        }));
+        expect(res.status).toBe(201);
+        const receipt = (await lineOf(poId)).receipts[0];
+        expect(receipt.stage_party_name).toBe(vm.name);
+        expect(receipt.incoming_label).toBe(`${vm.inc_code}-${no}`);
+        expect(receipt.challans_out).toBe(0);
+      });
+
+      test('is refused anywhere but a job-work stage', async () => {
+        const { poId, lineId } = await fabricLine();
+        const res = await postReceipt(poId, lineId, fabricBody({
+          incoming_stage: 'Warehouse', warehouse_id: panchalId, received_dozens: 20, fresh_dozens: 20,
+          stage_party_name: holderName,
+        }));
+        expect(res.status).toBe(400);
+        expect(res.body.message).toBe('A Stage Party applies only at Processing, Stitching or Packing');
+      });
+
+      test('an edit restating the party it holds keeps it, even one retired since', async () => {
+        const { poId, lineId } = await fabricLine();
+        const p = (await partyApi({ name: `Keep ${uid()}`, inc_code: code(), uses: ['Processing'] })).body;
+        const created = await postReceipt(poId, lineId, fabricBody({ stage_party_name: p.name }));
+        await request(app).delete(`/api/configurations/stitching-parties/${p.id}`)
+          .set('Authorization', `Bearer ${token}`);
+        const res = await patch(poId, lineId, created.body.id, {
+          incoming_stage: 'Processing', stage_party_name: p.name, bill_no: 'B-NEW',
+        });
+        expect(res.status).toBe(200);
+      });
+
+      test('is changed on the Stitching page once a challan has gone out of the lot', async () => {
+        const { poId, lineId } = await fabricLine();
+        const created = await postReceipt(poId, lineId, fabricBody());
+        const other = (await partyApi({ name: `Other ${uid()}`, inc_code: code(), uses: ['Processing'] })).body;
+        const before = await patch(poId, lineId, created.body.id, { incoming_stage: 'Processing', stage_party_name: other.name });
+        expect(before.status).toBe(200);
+
+        const challan = await request(app).post('/api/stitching').set('Authorization', `Bearer ${token}`).send({
+          parent_src: 'receipt', parent_id: created.body.id, party_name: other.name, challan_no: `CH-${uid()}`,
+          challan_type: 'Fresh', sent_qty: 100, received_qty: 100, received_dozens: 40,
+        });
+        expect(challan.status).toBe(201);
+        expect((await lineOf(poId)).receipts[0].challans_out).toBe(1);
+
+        const locked = await patch(poId, lineId, created.body.id, { incoming_stage: 'Processing', stage_party_name: holderName });
+        expect(locked.status).toBe(400);
+        expect(locked.body.message).toBe('This lot has challans out of it — change its Stage Party on the Stitching page');
+      });
+    });
 
     describe('what a fabric receipt must carry', () => {
       test('stage, incoming no and metres are all required', async () => {
@@ -1473,7 +1582,7 @@ describe('Outbound POs API', () => {
     const patchReceipt = (poId, lineId, receiptId, body) => request(app)
       .patch(`/api/outbound-pos/${poId}/lines/${lineId}/receipts/${receiptId}`)
       .set('Authorization', `Bearer ${token}`)
-      .send(body);
+      .send(withParty(body));
 
     // Goods received straight into a warehouse (Panchal, here) are checked in
     // by a Warehouse POC, exactly as a challan into one is -- the second of the
@@ -2115,7 +2224,7 @@ describe('Outbound POs API', () => {
       await request(app)
         .patch(`/api/outbound-pos/${poId}/lines/${lineId}/receipts/${created.body.id}`)
         .set('Authorization', `Bearer ${token}`)
-        .send({ incoming_stage: 'Processing' });
+        .send({ incoming_stage: 'Processing', stage_party_name: holderName });
       const detail = await getPO(poId);
       expect(detail.body.lines[0].receipts[0].flags).not.toContain('missing_incoming_stage');
       expect(detail.body.lines[0].receipts[0].incoming_prefix).toBeTruthy();
@@ -2531,7 +2640,7 @@ describe('Outbound PO lines — unit metric selection', () => {
     const patchReceipt = (poId, lineId, receiptId, body) => request(app)
       .patch(`/api/outbound-pos/${poId}/lines/${lineId}/receipts/${receiptId}`)
       .set('Authorization', `Bearer ${token}`)
-      .send(body);
+      .send(withParty(body));
 
     test('defaults to the unit the line was written in', async () => {
       const article = await twoMetricArticle();
@@ -2572,7 +2681,7 @@ describe('Outbound PO lines — unit metric selection', () => {
       expect(res.body.message).toMatch(/Bill No is required/);
     });
 
-    test('an edit cannot change it, and one that leaves it alone still saves', async () => {
+    test('with no arrival unit, an edit cannot change it, and one that leaves it alone still saves', async () => {
       const article = await twoMetricArticle();
       const { poId, lineId } = await poForArticle(article, { qty: 5, unit_metric: 'Taga' });
       const created = await postReceipt(poId, lineId, { received_qty: 2 });
@@ -2601,6 +2710,150 @@ describe('Outbound PO lines — unit metric selection', () => {
       const res = await patchReceipt(poId, lineId, created.body.id, { unit_metric: 'mtrs', received_qty: 3 });
       expect(res.status).toBe(200);
       expect((await receiptOf(poId, lineId)).unit_metric).toBe('mtrs');
+    });
+
+    // Migration 112: an article that ARRIVES in another unit from the one it is
+    // ordered in (the Outbound Product List's "Receive in") -- Socks in pcs
+    // against doz, fabric in mtr against Taga. received_qty stays in the
+    // receipt's own unit, and the line counts line_qty, in its own.
+    describe('in the unit the goods arrive in', () => {
+      async function arrivalArticle({ ordered = 'doz', arrives = 'pcs', stitching = false } = {}) {
+        const category = `Cat ${uid()}`;
+        const item_name = `Item ${uid()}`;
+        disposableCategories.push(category);
+        const op = await createOutboundProduct({
+          category, item_name, unit_metric: ordered, receive_unit_metric: arrives, goes_to_stitching: stitching,
+        });
+        expect(op.status).toBe(201);
+        await createPackagingProduct({ category, item_name, variant: 'V1', unit_metric: ordered });
+        return { category, item_name, variant: 'V1', productId: op.body.id };
+      }
+      const lineOf = async (poId, lineId) => (await getPO(poId)).body.lines.find(l => l.id === lineId);
+
+      test('the line carries its arrival unit, and the line unit stays the default', async () => {
+        const article = await arrivalArticle();
+        const { poId, lineId } = await poForArticle(article, { qty: 300, unit_metric: 'doz' });
+        expect((await lineOf(poId, lineId)).receive_unit_metric).toBe('pcs');
+        // An API caller naming no unit gets the line's, as before.
+        expect((await postReceipt(poId, lineId, { received_qty: 10 })).status).toBe(201);
+        expect(await receiptOf(poId, lineId)).toMatchObject({ unit_metric: 'doz', received_qty: 10, line_qty: null });
+        expect((await lineOf(poId, lineId)).received).toBe(10);
+      });
+
+      test('pieces against dozens: the line counts the dozens they make', async () => {
+        const article = await arrivalArticle();
+        const { poId, lineId } = await poForArticle(article, { qty: 300, unit_metric: 'doz' });
+        const res = await postReceipt(poId, lineId, { received_qty: 3600, unit_metric: 'PCS', received_rate: 30.75 });
+        expect(res.status).toBe(201);
+        expect(await receiptOf(poId, lineId)).toMatchObject({ unit_metric: 'pcs', received_qty: 3600, line_qty: 300 });
+        const line = await lineOf(poId, lineId);
+        expect(line.received).toBe(300);
+        // Fully received: the line takes no more.
+        const more = await postReceipt(poId, lineId, { received_qty: 12, unit_metric: 'pcs' });
+        expect(more.status).toBe(400);
+        expect(more.body.message).toMatch(/already Closed/);
+        // A line_qty sent for a unit that converts is ignored.
+        const { poId: p2, lineId: l2 } = await poForArticle(article, { qty: 300, unit_metric: 'doz' });
+        await postReceipt(p2, l2, { received_qty: 1200, unit_metric: 'pcs', line_qty: 999 });
+        expect((await receiptOf(p2, l2)).line_qty).toBe(100);
+      });
+
+      test('the Qty difference and a write-off are in the line\'s unit', async () => {
+        const article = await arrivalArticle();
+        const { poId, lineId } = await poForArticle(article, { qty: 300, unit_metric: 'doz' });
+        // 3000 pcs is 250 doz: 50 doz short, never 3000 - 300 over.
+        const over = await postReceipt(poId, lineId, {
+          received_qty: 3000, unit_metric: 'pcs', qty_diff_action: 'rollover', qty_diff_reason: 'x',
+        });
+        expect(over.status).toBe(400);
+        expect(over.body.message).toBe('Nothing to roll over - this delivery is not over');
+        const short = await postReceipt(poId, lineId, {
+          received_qty: 3000, unit_metric: 'pcs', qty_diff_action: 'write_off', qty_diff_reason: 'mill closed',
+        });
+        expect(short.status).toBe(201);
+        const line = await lineOf(poId, lineId);
+        expect(line.received).toBe(250);
+        expect(line.short).toBe(50);
+      });
+
+      test('any other unit is refused, naming both', async () => {
+        const article = await arrivalArticle();
+        const { poId, lineId } = await poForArticle(article, { qty: 300, unit_metric: 'doz' });
+        const res = await postReceipt(poId, lineId, { received_qty: 2, unit_metric: 'kg' });
+        expect(res.status).toBe(400);
+        expect(res.body.message).toBe('A receipt is counted in pcs or in the unit the line was ordered in (doz)');
+      });
+
+      test('metres against Taga: the Taga it counts is typed, and Received Qty is the metres', async () => {
+        const article = await arrivalArticle({ ordered: 'Taga', arrives: 'mtr', stitching: true });
+        const { poId, lineId } = await poForArticle(article, { qty: 348, unit_metric: 'Taga' });
+        const base = { incoming_stage: 'Processing', incoming_no: '77', received_qty: 3075, unit_metric: 'mtr' };
+
+        const missing = await postReceipt(poId, lineId, base);
+        expect(missing.status).toBe(400);
+        expect(missing.body.message).toBe('Qty in Taga is required');
+        // Next to Received Qty, so ahead of the Bill No -- as on the form.
+        const both = await postReceipt(poId, lineId, { ...base, bill_no: '' });
+        expect(both.body.message).toBe('Qty in Taga is required');
+
+        const ok = await postReceipt(poId, lineId, { ...base, line_qty: 36 });
+        expect(ok.status).toBe(201);
+        expect(await receiptOf(poId, lineId)).toMatchObject({
+          unit_metric: 'mtr', received_qty: 3075, line_qty: 36, qty_in_metres: 3075,
+        });
+        expect((await lineOf(poId, lineId)).received).toBe(36);
+      });
+
+      test('an edit can move between the two units, and line_qty follows', async () => {
+        const article = await arrivalArticle();
+        const { poId, lineId } = await poForArticle(article, { qty: 300, unit_metric: 'doz' });
+        const created = await postReceipt(poId, lineId, { received_qty: 1200, unit_metric: 'pcs' });
+        expect((await lineOf(poId, lineId)).received).toBe(100);
+
+        const toDoz = await patchReceipt(poId, lineId, created.body.id, { unit_metric: 'doz', received_qty: 250 });
+        expect(toDoz.status).toBe(200);
+        expect(await receiptOf(poId, lineId)).toMatchObject({ unit_metric: 'doz', received_qty: 250, line_qty: null });
+        expect((await lineOf(poId, lineId)).received).toBe(250);
+
+        const back = await patchReceipt(poId, lineId, created.body.id, { unit_metric: 'pcs', received_qty: 600 });
+        expect(back.status).toBe(200);
+        expect((await receiptOf(poId, lineId)).line_qty).toBe(50);
+        expect((await lineOf(poId, lineId)).received).toBe(50);
+      });
+
+      test('an edit moving into a unit that does not convert asks for the figure', async () => {
+        const article = await arrivalArticle({ ordered: 'Taga', arrives: 'mtr', stitching: true });
+        const { poId, lineId } = await poForArticle(article, { qty: 348, unit_metric: 'Taga' });
+        const created = await postReceipt(poId, lineId, {
+          incoming_stage: 'Processing', incoming_no: '78', received_qty: 36, qty_in_metres: 3100,
+        });
+        expect(created.status).toBe(201);
+        const bare = await patchReceipt(poId, lineId, created.body.id, { unit_metric: 'mtr', received_qty: 3100 });
+        expect(bare.status).toBe(400);
+        expect(bare.body.message).toBe('Qty in Taga is required');
+        const ok = await patchReceipt(poId, lineId, created.body.id, { unit_metric: 'mtr', received_qty: 3100, line_qty: 36 });
+        expect(ok.status).toBe(200);
+        expect(await receiptOf(poId, lineId)).toMatchObject({ unit_metric: 'mtr', line_qty: 36, qty_in_metres: 3100 });
+        // Once stored, an unrelated edit does not ask again.
+        expect((await patchReceipt(poId, lineId, created.body.id, { note: 'damp' })).status).toBe(200);
+      });
+
+      // Clearing Receive in on the master never strands a receipt taken in it.
+      test('a receipt stays editable in its unit after the master stops offering it', async () => {
+        const article = await arrivalArticle();
+        const { poId, lineId } = await poForArticle(article, { qty: 300, unit_metric: 'doz' });
+        const created = await postReceipt(poId, lineId, { received_qty: 1200, unit_metric: 'pcs' });
+        const cleared = await request(app)
+          .patch(`/api/configurations/outbound-products/${article.productId}`)
+          .set('Authorization', `Bearer ${token}`)
+          .send({ receive_unit_metric: '' });
+        expect(cleared.status).toBe(200);
+        expect(cleared.body.receive_unit_metric).toBeNull();
+
+        const res = await patchReceipt(poId, lineId, created.body.id, { unit_metric: 'pcs', received_qty: 2400 });
+        expect(res.status).toBe(200);
+        expect(await receiptOf(poId, lineId)).toMatchObject({ unit_metric: 'pcs', received_qty: 2400, line_qty: 200 });
+      });
     });
   });
 });

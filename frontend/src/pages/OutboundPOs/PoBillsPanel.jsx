@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Paperclip } from 'lucide-react';
+import { ChevronDown, ChevronRight, ReceiptText } from 'lucide-react';
 import BillFilesCell from '../../components/bills/BillFilesCell';
 import { listPoLots } from '../../api/billFiles.api';
 
@@ -109,7 +109,7 @@ export default function PoBillsPanel({ poId, readOnly = false, refreshKey = 0, o
     <div className="bg-white border border-gray-200 rounded-xl p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <h3 className="text-sm font-semibold text-[#003049] flex items-center gap-1.5">
-          <Paperclip size={15} /> Bills
+          <ReceiptText size={15} /> Bills
         </h3>
         <label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer select-none">
           <input

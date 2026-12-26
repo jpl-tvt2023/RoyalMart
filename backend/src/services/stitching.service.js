@@ -247,6 +247,34 @@ const derivedDozens = (receivedQty, kind) => {
   return null;
 };
 
+// A quantity counted in one unit, restated in another -- or null when nothing
+// converts the two and the figure has to be counted and typed.
+//
+// Migration 112: a receipt may be counted in the unit the goods ARRIVE in (Socks
+// in pcs against a line ordered in doz, fabric in mtr against one in Taga), and
+// the line still counts in its own. Two names for the same unit, or two in the
+// same kind (doz and dzn), are the same quantity. Pieces and dozens are twelve
+// to the dozen, rounded to 2dp like derivedDozens. Nothing else converts: a
+// Taga varies by roll (077), so metres against Taga is typed. Twin in
+// frontend/src/utils/stitching.js -- both suites assert the same values.
+const umKey = (um) => String(um ?? '').toLowerCase().replace(/[\s.]/g, '');
+
+const convertQty = (qty, fromUm, toUm) => {
+  if (qty == null || qty === '') return null;
+  const n = Number(qty);
+  if (!Number.isFinite(n)) return null;
+  const from = umKey(fromUm);
+  const to = umKey(toUm);
+  if (!from || !to) return null;
+  if (from === to) return n;
+  const fromKind = umKind(fromUm);
+  const toKind = umKind(toUm);
+  if (fromKind && fromKind === toKind) return n;
+  if (fromKind === 'piece' && toKind === 'dozen') return Math.round((n / PIECES_PER_DOZEN) * 100) / 100;
+  if (fromKind === 'dozen' && toKind === 'piece') return Math.round(n * PIECES_PER_DOZEN * 100) / 100;
+  return null;
+};
+
 // Whether a receipt can carry metres at all: not when bought in dozens or pieces.
 const receiptHasMetres = (kind) => !countsInDozens(kind);
 
@@ -292,7 +320,11 @@ const revertReasonError = (value) => {
 // `forwarded` is the sum of live children's sent_qty or sent_dozens to match --
 // what LEFT this lot, not what arrived at the next stage, since the shortfall
 // between the two is process loss and belongs to the child.
-const balanceOf = (receivedQty, forwarded) => Number(receivedQty || 0) - Number(forwarded || 0);
+// Never below zero: a challan that ROLLED OVER (migration 113) sent more than
+// the lot held, and the lot then has nothing left -- not a negative amount --
+// exactly as a PO line's Pending stops at 0. Status is unaffected (anything at
+// or below EPSILON is Forwarded). LOT_SELECT clamps the SQL figure the same way.
+const balanceOf = (receivedQty, forwarded) => Math.max(0, Number(receivedQty || 0) - Number(forwarded || 0));
 
 // Mirrors computeLineStatus in outboundPOs.controller.js in spirit: a small pure
 // function over quantities, never a user-supplied value.
@@ -383,6 +415,7 @@ const challanError = (value) => {
 // different things: one is material gone, the other is a row that should never
 // have existed.
 const WRITE_OFF_REASON_MAX = 300;
+const ROLLOVER_REASON_MAX = 300;
 
 const writeOffReasonError = (value) => {
   const text = String(value ?? '').trim();
@@ -391,6 +424,50 @@ const writeOffReasonError = (value) => {
     return `Reason can be at most ${WRITE_OFF_REASON_MAX} characters`;
   }
   return null;
+};
+
+// WRITE OFF and ROLLOVER on a challan (migration 113, client 2026-12-20) --
+// the PO receipt's Qty difference, measured against the lot instead of a PO
+// line. The difference is the challan's total sent less what is left on the lot,
+// in the lot's unit. Exactly one box is ever offered:
+//   write_off  sends LESS: the rest of the lot is never going anywhere, so it is
+//              written off in the same save -- the same row the lot's own Write
+//              off makes -- and the lot reads Forwarded.
+//   rollover   sends MORE: the excess is accepted rather than refused, and the
+//              reason is kept on the challan (rollover_reason). Without it, an
+//              over-send is refused as it always was.
+// Decided once, when the challan is added. Twin in frontend/src/utils/stitching.js, messages verbatim.
+const CHALLAN_DIFF_ACTIONS = ['write_off', 'rollover'];
+
+const rolloverReasonError = (value) => {
+  const text = String(value ?? '').trim();
+  if (!text) return 'A reason is required to roll over the excess';
+  if (text.length > ROLLOVER_REASON_MAX) {
+    return `Reason can be at most ${ROLLOVER_REASON_MAX} characters`;
+  }
+  return null;
+};
+
+// Which box a difference earns, or null when the challan sends what is left.
+const offeredChallanDiff = (diff) => {
+  const n = Number(diff);
+  if (diff == null || diff === '' || !Number.isFinite(n) || Math.abs(n) <= EPSILON) return null;
+  return n < 0 ? 'write_off' : 'rollover';
+};
+
+// The ticked box, judged against the difference it claims to explain, then its
+// reason. Null when nothing is ticked, or all is well.
+const challanDiffError = (action, diff, reason) => {
+  if (action == null || action === '') return null;
+  if (!CHALLAN_DIFF_ACTIONS.includes(action)) {
+    return `Qty difference action must be one of ${CHALLAN_DIFF_ACTIONS.join(', ')}`;
+  }
+  if (offeredChallanDiff(diff) !== action) {
+    return action === 'write_off'
+      ? 'Nothing to write off — this challan sends all that is left on the lot'
+      : 'Nothing to roll over — this challan does not send more than is left';
+  }
+  return action === 'write_off' ? writeOffReasonError(reason) : rolloverReasonError(reason);
 };
 
 // Quantities use the same 2dp rule but must be strictly positive -- sending or
@@ -419,6 +496,77 @@ const partyShort = (name, shortName) => {
   if (words.length === 1) return words[0].slice(0, 3).toUpperCase();
   return words.map(w => w[0]).join('').toUpperCase();
 };
+
+// THE INCOMING NO A LOT IS KNOWN BY (115, the user 2026-12-23).
+//
+// Everyone who takes goods in keeps his own book: each job-work party numbers
+// what arrives in its own series (MKC-29 at Mahakali creation, SVS-29 at
+// Siddhivinayak -- two different lots), and each warehouse in its gate register
+// (Panchal's 387). So the number alone is not the lot: the code of the book it
+// is in comes with it. Staff type only the digits. The code is read off the
+// holder at read time, never stored:
+//   - at a warehouse, the warehouse's own prefix (PNL, SKW),
+//   - at Processing, Stitching or Packing, the Stage Party's Inc No code --
+//     falling back to the stage prefix (STC) while the lot has no party, or a
+//     party with no code, so a number never prints bare,
+//   - at Third Party, none: nothing arrives there to number.
+//
+// The number typed on the ORIGIN receipt is the OG. A lot further down the
+// chain shows the code of whoever holds it now ahead of that OG -- SVS-26 at
+// Siddhivinayak, VM / SVS-26 once Vicky Mhatre packs it, PNL / SVS-26 at
+// Panchal -- so Vicky's own 26th lot (VM-26) never reads the same as
+// Siddhivinayak's 26th in her hands, and one search for SVS-26 finds the chain.
+//
+// SQL only, server-side: the page filters and sorts on the label before paging,
+// and every screen shows the label the server sends. Arguments are SQL
+// expressions.
+const INC_CODE_MIN = 2;
+const INC_CODE_MAX = 5;
+const INC_CODE_RE = /^[A-Za-z]{2,5}$/;
+const LABEL_SEPARATOR = ' / ';
+
+// The code of whoever holds a lot at `stage`. Stage names are this module's own
+// constants, never user input, so they are inlined.
+const holderCodeSql = (stage, prefix, partyCode) => `(CASE
+    WHEN ${stage} = '${EXIT_STAGE}' THEN NULL
+    WHEN ${stage} = '${STOCK_STAGE}' THEN ${prefix}
+    ELSE COALESCE(NULLIF(TRIM(${partyCode}), ''), ${prefix}) END)`;
+
+// "<code>-<number>". A number typed before 2026-12-19 that is not one
+// (151 (MKC-12)) prints exactly as typed: it may hold a code already, and adding
+// another would only garble it. GLOB '*[^0-9]*' is "holds a non-digit".
+const incomingLabelSql = (code, no) => `(CASE
+    WHEN ${no} IS NULL OR TRIM(${no}) = '' THEN NULL
+    WHEN TRIM(${no}) GLOB '*[^0-9]*' OR ${code} IS NULL OR TRIM(${code}) = '' THEN TRIM(${no})
+    ELSE ${code} || '-' || TRIM(${no}) END)`;
+
+// A lot's own label from the three LOTS_CTE carries: an origin lot IS the OG, a
+// lot further down shows its holder's code ahead of the OG -- or just the OG
+// while the goods are still with the party whose book it is in.
+const lotIncomingLabelSql = ({ src, stage, holderCode, originCode, originLabel }) => `(CASE
+    WHEN ${src} = 'receipt' THEN ${originLabel}
+    WHEN ${stage} = '${EXIT_STAGE}' OR ${originLabel} IS NULL THEN NULL
+    WHEN ${holderCode} IS NULL OR ${holderCode} = ${originCode} COLLATE NOCASE THEN ${originLabel}
+    ELSE ${holderCode} || '${LABEL_SEPARATOR}' || ${originLabel} END)`;
+
+// A party's Inc No code: optional on the master, 2 to 5 letters, stored in
+// capitals. Twin of incCodeError in frontend/src/utils/stitching.js -- keep the
+// messages verbatim.
+const normIncCode = (value) => {
+  const s = String(value ?? '').trim();
+  return s ? s.toUpperCase() : null;
+};
+const incCodeError = (value) => {
+  const s = String(value ?? '').trim();
+  if (!s) return null;
+  if (!INC_CODE_RE.test(s)) return `Inc No code must be ${INC_CODE_MIN} to ${INC_CODE_MAX} letters (A–Z)`;
+  return null;
+};
+
+// The receipt's number is the OG, so the party it is booked under must have a
+// code to print it with. Twin in frontend/src/utils/stitching.js, verbatim.
+const noIncCodeMessage = (name) =>
+  `${name} has no Inc No code — set one in Admin → Purchase Config → Stitching Parties`;
 
 // "<Stage> - <party short>" -- how a party picked on a challan is shown under the
 // PO party it all started with. The stage is the one the goods LEFT: the party
@@ -468,11 +616,14 @@ module.exports = {
   DESTINATIONS, EXIT_STAGE, STOCK_STAGE, stageLabel, DOZEN_STAGES, stageRateUnit,
   PARTY_USE_STAGES, CHALLAN_TYPES, GRADED_STAGES, GRADE_COLUMNS, RATE_STAGES, CHECKER_STAGES,
   REVERT_REASON_MAX, WRITE_OFF_REASON_MAX, CHALLAN_MAX,
+  CHALLAN_DIFF_ACTIONS, ROLLOVER_REASON_MAX, rolloverReasonError, offeredChallanDiff, challanDiffError,
   DOZEN_UMS, METRE_UMS, PIECE_UMS, PIECES_PER_DOZEN, umKind, countsInDozens, derivedDozens,
-  receiptHasMetres, receiptStageBlockReason,
+  convertQty, receiptHasMetres, receiptStageBlockReason,
   isValidStage, isValidPartyUse, isValidChallanType, isGradedStage, isRateStage, isCheckerStage,
   countsDozens, balanceUnitFor, metresPerDozen,
   partyShort, partyTag, rateTotal,
+  INC_CODE_MIN, INC_CODE_MAX, INC_CODE_RE, LABEL_SEPARATOR,
+  holderCodeSql, incomingLabelSql, lotIncomingLabelSql, normIncCode, incCodeError, noIncCodeMessage,
   nextStage, destinationsFor, canSendTo,
   balanceOf, computeStatus, statusSql,
   moneyError, qtyError, revertReasonError, writeOffReasonError, challanError,

@@ -30,7 +30,9 @@ import BarcodeStationPage from './pages/BarcodeStation/BarcodeStationPage';
 import LabelPrintPage from './pages/BarcodeStation/LabelPrintPage';
 import StockPage from './pages/Stock/StockPage';
 import StockRatesPage from './pages/StockRates/StockRatesPage';
-import { ALL_ROLES, ADMIN_ONLY } from './utils/roles';
+import StockStatusPage from './pages/StockStatus/StockStatusPage';
+import { PAGE } from './utils/permissions';
+import RolesPermissions from './pages/admin/RolesPermissions';
 
 export default function App() {
   return (
@@ -60,92 +62,103 @@ export default function App() {
           } />
 
           <Route path="/dashboard" element={
-            <ProtectedRoute roles={ALL_ROLES}><Dashboard /></ProtectedRoute>
+            <ProtectedRoute><Dashboard /></ProtectedRoute>
           } />
 
           <Route path="/admin/users" element={
-            <ProtectedRoute roles={ADMIN_ONLY}><UserManagement /></ProtectedRoute>
+            <ProtectedRoute adminOnly><UserManagement /></ProtectedRoute>
+          } />
+
+          <Route path="/admin/roles" element={
+            <ProtectedRoute adminOnly><RolesPermissions /></ProtectedRoute>
           } />
 
           <Route path="/admin/purchase-config" element={
-            <ProtectedRoute roles={ADMIN_ONLY}><PurchaseConfig /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.PURCHASE_CONFIG}><PurchaseConfig /></ProtectedRoute>
           } />
           {/* Global Config was folded into Purchase Config — kept so existing links
               and bookmarks land somewhere useful instead of 404ing. */}
           <Route path="/admin/global-config" element={<Navigate to="/admin/purchase-config" replace />} />
 
           <Route path="/packaging-items" element={
-            <ProtectedRoute roles={ALL_ROLES}><PackagingList /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.PACKAGING}><PackagingList /></ProtectedRoute>
           } />
 
           <Route path="/products" element={
-            <ProtectedRoute roles={ALL_ROLES}><ProductList /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.PRODUCTS}><ProductList /></ProtectedRoute>
           } />
 
           <Route path="/procurement" element={
-            <ProtectedRoute roles={ALL_ROLES}><ProcurementPage /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.PROCUREMENT}><ProcurementPage /></ProtectedRoute>
           } />
 
           <Route path="/purchase-orders" element={
-            <ProtectedRoute roles={ALL_ROLES}><PurchaseOrdersList /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.PURCHASE_ORDERS}><PurchaseOrdersList /></ProtectedRoute>
           } />
           <Route path="/purchase-orders/new" element={
-            <ProtectedRoute roles={ALL_ROLES}><PurchaseOrderImport /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.PURCHASE_ORDERS} level="edit"><PurchaseOrderImport /></ProtectedRoute>
           } />
           <Route path="/purchase-orders/:poId" element={
-            <ProtectedRoute roles={ALL_ROLES}><PurchaseOrderDetail /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.PURCHASE_ORDERS}><PurchaseOrderDetail /></ProtectedRoute>
           } />
 
           <Route path="/order-summary" element={
-            <ProtectedRoute roles={ALL_ROLES}><OrderSummaryList /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.ORDER_SUMMARY}><OrderSummaryList /></ProtectedRoute>
           } />
 
           <Route path="/builty" element={
-            <ProtectedRoute roles={ALL_ROLES}><BuiltyList /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.BUILTY}><BuiltyList /></ProtectedRoute>
           } />
 
           <Route path="/grn" element={
-            <ProtectedRoute roles={ALL_ROLES}><GRNList /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.GRN}><GRNList /></ProtectedRoute>
           } />
 
           <Route path="/rtv" element={
-            <ProtectedRoute roles={ALL_ROLES}><RTVList /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.RTV}><RTVList /></ProtectedRoute>
           } />
 
           <Route path="/lead-time-report" element={
-            <ProtectedRoute roles={ALL_ROLES}><LeadTimeReport /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.LEAD_TIME}><LeadTimeReport /></ProtectedRoute>
           } />
           <Route path="/balaji-builty" element={
-            <ProtectedRoute roles={ALL_ROLES}><BalajiBuiltyList /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.BALAJI_BUILTY}><BalajiBuiltyList /></ProtectedRoute>
           } />
 
           <Route path="/configurations" element={
-            <ProtectedRoute roles={ALL_ROLES}><ConfigurationsPage /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.MASTERS}><ConfigurationsPage /></ProtectedRoute>
           } />
 
           <Route path="/outbound/purchase-orders" element={
-            <ProtectedRoute roles={ALL_ROLES}><OutboundPOList /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.OUTBOUND_POS}><OutboundPOList /></ProtectedRoute>
           } />
           <Route path="/outbound/purchase-orders/new" element={
-            <ProtectedRoute roles={ALL_ROLES}><OutboundPODetail /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.OUTBOUND_POS} level="edit"><OutboundPODetail /></ProtectedRoute>
           } />
           <Route path="/outbound/purchase-orders/:id" element={
-            <ProtectedRoute roles={ALL_ROLES}><OutboundPODetail /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.OUTBOUND_POS}><OutboundPODetail /></ProtectedRoute>
           } />
           <Route path="/outbound/stitching" element={
-            <ProtectedRoute roles={ALL_ROLES}><StitchingPage /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.STITCHING}><StitchingPage /></ProtectedRoute>
           } />
           <Route path="/outbound/vendors" element={
-            <ProtectedRoute roles={ALL_ROLES}><OutboundVendorsPage /></ProtectedRoute>
+            <ProtectedRoute page={PAGE.OUTBOUND_VENDORS}><OutboundVendorsPage /></ProtectedRoute>
           } />
-          {/* Stock from the daily counts (102). Everyone sees stock and counts;
-              the page hides the Admin/Owner tabs and the server enforces them. */}
+          {/* Stock from the daily counts (102). Two pages, one route: Current
+              stock (PAGE.STOCK) and Stock value (PAGE.STOCK_VALUE) -- either
+              opens it, and the page shows the tabs held. Rupees on Stock value
+              are Admin/Owner only, enforced by the server. */}
           <Route path="/stock" element={
-            <ProtectedRoute roles={ALL_ROLES}><StockPage /></ProtectedRoute>
+            <ProtectedRoute page={[PAGE.STOCK, PAGE.STOCK_VALUE]}><StockPage /></ProtectedRoute>
           } />
           {/* The stock rate card (109): rupees per article, Admin/Owner only. */}
           <Route path="/stock/rates" element={
-            <ProtectedRoute roles={ADMIN_ONLY}><StockRatesPage /></ProtectedRoute>
+            <ProtectedRoute adminOnly><StockRatesPage /></ProtectedRoute>
+          } />
+          {/* Stock Status (114): T-1 stock against open POs, and what is in
+              transit. Whoever sees Procurement Status sees it -- no key of its own. */}
+          <Route path="/stock/status" element={
+            <ProtectedRoute page={PAGE.PROCUREMENT}><StockStatusPage /></ProtectedRoute>
           } />
 
           {/* Legacy routes redirect to current ones */}

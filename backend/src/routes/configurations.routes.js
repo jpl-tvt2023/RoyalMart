@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
-const { allowRoles, ALL_ROLES, ADMIN_ROLES } = require('../middleware/rbac');
+const { allowRoles, requirePage, signedIn, ADMIN_ROLES } = require('../middleware/rbac');
 const cities  = require('../controllers/cities.controller');
 const vendors = require('../controllers/vendors.controller');
 const categories = require('../controllers/categories.controller');
@@ -11,15 +11,19 @@ const stitchingParties = require('../controllers/stitchingParties.controller');
 const warehouses = require('../controllers/warehouses.controller');
 const floors = require('../controllers/floors.controller');
 const barcodeStationSettings = require('../controllers/barcodeStationSettings.controller');
+const stockStatus = require('../controllers/stockStatus.controller');
 
-const canView  = allowRoles(...ALL_ROLES);
-// Master data is editable by any logged-in user; every change is audited.
-const canAdmin = allowRoles(...ALL_ROLES);
-// The two masters that live on Admin -> Purchase Config (companies and the
-// outbound product list) are managed by Admin/Owner only. Their GETs stay open
-// to ALL_ROLES: Outbound PO creation reads the company list for its dropdown,
-// and Packaging Items reads the outbound product list for its pickers.
-const canAdminOnly = allowRoles(...ADMIN_ROLES);
+// Every GET here is a shared lookup -- other pages fill dropdowns from them
+// (Outbound PO creation reads companies, Packaging Items the outbound product
+// list, Stitching the warehouses...) -- so any signed-in user may read.
+const canView  = signedIn;
+// Cities, categories and vendors: the Cities, Vendors & Masters page (111).
+const canAdmin = requirePage('masters', 'edit');
+// The masters on Admin -> Purchase Config: Admin/Owner, or a role given edit
+// on Purchase Config (111).
+const canAdminOnly = requirePage('purchase_config', 'edit');
+// The Barcode Station settings (the PIN) stay Admin/Owner only even then.
+const adminOnly = allowRoles(...ADMIN_ROLES);
 
 // Cities master
 router.get('/cities',         auth, canView,  cities.list);
@@ -85,10 +89,18 @@ router.post('/floors',       auth, canAdminOnly, floors.create);
 router.patch('/floors/:id',  auth, canAdminOnly, floors.update);
 router.delete('/floors/:id', auth, canAdminOnly, floors.remove);
 
+// Stock Setup (114) -- one table of articles: which raw product each Raw
+// Material article counts as, and each article's minimum, both read by Stocks
+// -> Stock Status, saved together by one PATCH. Admin -> Purchase Config, so
+// its own See / Edit: unlike the masters above, the GET is not a shared lookup
+// (it carries stock), so it needs view.
+router.get('/stock-setup',   auth, requirePage('purchase_config', 'view'), stockStatus.setupList);
+router.patch('/stock-setup', auth, canAdminOnly, stockStatus.saveSetup);
+
 // Barcode Station settings (098) -- the shared PIN, sign-in lock and sticker
 // size. Admin/Owner only, reads included: nothing here is for anyone else.
-router.get('/barcode-station', auth, canAdminOnly, barcodeStationSettings.get);
-router.put('/barcode-station', auth, canAdminOnly, barcodeStationSettings.update);
+router.get('/barcode-station', auth, adminOnly, barcodeStationSettings.get);
+router.put('/barcode-station', auth, adminOnly, barcodeStationSettings.update);
 
 // Vendors master
 router.get('/vendors',       auth, canView,  vendors.list);

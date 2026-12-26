@@ -24,9 +24,17 @@ const gateNo = () => `${Date.now()}${gateSeq++}`;
 const challanNo = (tag = 'C') => `${tag}-${uid()}`;
 const A = (r) => r.set('Authorization', `Bearer ${token}`);
 
+// A party's Inc No code (115): letters only, 2 to 5, unique. Five random
+// capitals after a Q keep clear of the seeded prefixes and of each other.
+const incCode = () => `Q${Array.from({ length: 4 }, () => String.fromCharCode(65 + Math.floor(Math.random() * 26))).join('')}`;
+// The party every receipt at Processing, Stitching or Packing is booked under
+// unless a test names its own: the Stage Party is asked on the receipt, and it
+// must carry a code -- the Incoming No is a number in its book (115).
+let holder;
+
 // CHECKER_STAGES: the two destinations that ask who checked the goods over.
 const {
-  DESTINATIONS, DOZEN_STAGES, STOCK_STAGE, EXIT_STAGE, CHECKER_STAGES,
+  DESTINATIONS, DOZEN_STAGES, STOCK_STAGE, EXIT_STAGE, CHECKER_STAGES, RATE_STAGES,
 } = require('../src/services/stitching.service');
 
 // The stage a parent lot is at, which decides both where a forward lands by
@@ -163,6 +171,10 @@ function receiptBody(overrides = {}) {
   };
   // Booked straight into a warehouse names one, Panchal unless the test says.
   if (body.incoming_stage === STOCK_STAGE && body.warehouse_id === undefined) body.warehouse_id = panchalId;
+  // And at a job-work stage, who holds the goods there.
+  if (RATE_STAGES.includes(body.incoming_stage) && body.stage_party_name === undefined) {
+    body.stage_party_name = holder.name;
+  }
   return body;
 }
 
@@ -232,7 +244,17 @@ beforeAll(async () => {
   prefixes = Object.fromEntries(list.body.map(p => [p.stage, p]));
   const { rows: seeded } = await db.execute("SELECT id FROM warehouses WHERE name = 'Panchal'");
   panchalId = Number(seeded[0].id);
+
+  holder = await codedParty();
 });
+
+// A party on the master with an Inc No code, working at every job-work stage.
+async function codedParty(overrides = {}) {
+  const body = { name: `Holder ${uid()}`, inc_code: incCode(), uses: [...RATE_STAGES], ...overrides };
+  const res = await api.createParty(body);
+  if (res.status !== 201) throw new Error(`codedParty: ${res.status} ${res.body.message}`);
+  return { id: res.body.id, name: res.body.name, code: res.body.inc_code };
+}
 
 // Every suite shares one database file under --runInBand, and several of them
 // clear outbound_po_line_receipts in their own setup. stitching_entries holds
@@ -932,7 +954,7 @@ describe('Integrity guards back on the receipt', () => {
 
   test('its stage cannot be changed once anything has been forwarded', async () => {
     const { poId, lineId, receiptId } = await forwardedProcessingLot();
-    const res = await patchReceipt(poId, lineId, receiptId, { incoming_stage: 'Stitching' });
+    const res = await patchReceipt(poId, lineId, receiptId, { incoming_stage: 'Stitching', stage_party_name: holder.name });
     expect(res.status).toBe(400);
     expect(res.body.message).toMatch(/change the receipt/);
   });
@@ -1084,14 +1106,20 @@ describe('Listing, filtering and sorting', () => {
     expect(res.body.total).toBe(0);
   });
 
-  test('incoming_no is searched as prefix+number, the way it is printed', async () => {
+  // Printed as the Stage Party's code, a hyphen and the number (115).
+  test('incoming_no is searched the way it is printed, code-number', async () => {
     const { poId, lineId } = await setupLine();
     const marker = gateNo();
     const created = await postReceipt(poId, lineId, {
       incoming_no: marker, incoming_stage: 'Processing',
     });
-    const res = await api.listStage({ stage: 'Processing', incoming_no: `${prefixes.Processing.prefix}${marker}` });
-    expect(findLot(res.body.rows, 'receipt', created.body.id)).toBeTruthy();
+    const res = await api.listStage({ stage: 'Processing', incoming_no: `${holder.code}-${marker}` });
+    const row = findLot(res.body.rows, 'receipt', created.body.id);
+    expect(row).toBeTruthy();
+    expect(row.incoming_label).toBe(`${holder.code}-${marker}`);
+    // The stage code no longer prints in front of it.
+    const old = await api.listStage({ stage: 'Processing', incoming_no: `${prefixes.Processing.prefix}${marker}` });
+    expect(findLot(old.body.rows, 'receipt', created.body.id)).toBeUndefined();
   });
 
   test('party name is a substring match', async () => {
@@ -1250,7 +1278,10 @@ describe('Closing a Panchal lot', () => {
     expect(moved.status).toBe(200);
     expect(await status()).toBe('Closed');
 
-    await patchReceipt(poId, lineId, receipt.body.id, { incoming_stage: 'Packing' });
+    const back = await patchReceipt(poId, lineId, receipt.body.id, {
+      incoming_stage: 'Packing', stage_party_name: holder.name,
+    });
+    expect(back.status).toBe(200);
     expect(await status()).toBe('Pending');
   });
 
@@ -2786,7 +2817,7 @@ describe('Goods bought in dozens or pieces, and Third Party receipts', () => {
     const { poId, lineId } = await typedLine({ um: 'pcs' });
     const receipt = await A(request(app).post(`/api/outbound-pos/${poId}/lines/${lineId}/receipts`)).send({
       received_qty: 120, received_rate: 10, bill_no: `B-${uid()}`,
-      incoming_no: gateNo(), incoming_stage: 'Stitching',
+      incoming_no: gateNo(), incoming_stage: 'Stitching', stage_party_name: holder.name,
     });
     expect(receipt.status).toBe(201);
     return { poId, lineId, receiptId: receipt.body.id };
@@ -2816,6 +2847,31 @@ describe('Goods bought in dozens or pieces, and Third Party receipts', () => {
     expect(svc.receiptStageBlockReason('Processing', svc.umKind('pcs')))
       .toBe('Processing counts metres — goods bought in dozens or pieces cannot be received there');
     expect(svc.receiptStageBlockReason('Processing', svc.umKind('mtr'))).toBeNull();
+    // Migration 113: Write off / Rollover on a challan -- the frontend asserts the same.
+    expect(svc.CHALLAN_DIFF_ACTIONS).toEqual(['write_off', 'rollover']);
+    expect(svc.offeredChallanDiff(-2)).toBe('write_off');
+    expect(svc.offeredChallanDiff(2)).toBe('rollover');
+    expect(svc.offeredChallanDiff(0.004)).toBeNull();
+    expect(svc.offeredChallanDiff(null)).toBeNull();
+    expect(svc.challanDiffError(null, -2, '')).toBeNull();
+    expect(svc.challanDiffError('write_off', 0, 'x')).toBe('Nothing to write off — this challan sends all that is left on the lot');
+    expect(svc.challanDiffError('rollover', -2, 'x')).toBe('Nothing to roll over — this challan does not send more than is left');
+    expect(svc.challanDiffError('write_off', -2, ' ')).toBe('A reason is required to write material off');
+    expect(svc.challanDiffError('rollover', 2, '')).toBe('A reason is required to roll over the excess');
+    expect(svc.challanDiffError('rollover', 2, 'x'.repeat(301))).toBe('Reason can be at most 300 characters');
+    expect(svc.challanDiffError('rollover', 2, 'extra pieces')).toBeNull();
+    expect(svc.balanceOf(100, 102)).toBe(0);
+
+    // Migration 112: a receipt in the unit the goods arrive in, restated in the line's.
+    expect(svc.convertQty(3600, 'pcs', 'doz')).toBe(300);
+    expect(svc.convertQty(3605, 'pcs', 'doz')).toBe(300.42);
+    expect(svc.convertQty(25, 'Dzn', 'pcs')).toBe(300);
+    expect(svc.convertQty(40, 'doz', 'dozen')).toBe(40);
+    expect(svc.convertQty(36, 'Taga', 'taga')).toBe(36);
+    expect(svc.convertQty(3075, 'mtr', 'Taga')).toBeNull();
+    expect(svc.convertQty(3075, 'mtr', 'meters')).toBe(3075);
+    expect(svc.convertQty('', 'pcs', 'doz')).toBeNull();
+    expect(svc.convertQty(10, '', 'doz')).toBeNull();
     // The two stages a challan or a PO receipt into asks Checked By.
     expect(svc.CHECKER_STAGES).toEqual(['Warehouse', 'Third Party']);
     expect(svc.isCheckerStage('Warehouse')).toBe(true);
@@ -3125,6 +3181,187 @@ describe('Graded lots — one lot per challan from Packing on', () => {
   });
 });
 
+// THE INCOMING NO (115, the user 2026-12-23). Each job-work party numbers what
+// arrives in its own book, so the number comes with the party's Inc No code --
+// typed as digits, printed as CODE-number. That first number is the OG, and a
+// lot further down the chain shows its holder's code ahead of it.
+describe("Incoming No — the holder's code ahead of the OG (115)", () => {
+  const rowOf = async (src, id) => findLot((await api.listStage()).body.rows, src, id);
+
+  async function stitchingOrigin(party, extra = {}) {
+    const { poId, lineId } = await setupLine();
+    const no = gateNo();
+    const r = await postReceipt(poId, lineId, {
+      incoming_no: no, incoming_stage: 'Stitching', received_dozens: 50, stage_party_name: party.name, ...extra,
+    });
+    expect(r.status).toBe(201);
+    return { poId, lineId, receiptId: r.body.id, no, og: `${party.code}-${no}` };
+  }
+
+  test("an origin lot reads its party's code, a hyphen and the number", async () => {
+    const svs = await codedParty();
+    const { receiptId, og } = await stitchingOrigin(svs);
+    const row = await rowOf('receipt', receiptId);
+    expect(row.incoming_label).toBe(og);
+    expect(row.origin_label).toBe(og);
+  });
+
+  test("down the chain the holder's code goes ahead of the OG, and one search finds it all", async () => {
+    const svs = await codedParty();
+    const vm = await codedParty();
+    const { receiptId, og } = await stitchingOrigin(svs);
+
+    const packed = await api.forward({
+      parent_src: 'receipt', parent_id: receiptId, party_name: svs.name, sent_qty: 20, target_stage: 'Packing',
+    });
+    expect(packed.status).toBe(201);
+    // Nobody named at Packing yet: the stage prefix stands in.
+    expect((await rowOf('entry', packed.body.id)).incoming_label).toBe(`${prefixes.Packing.prefix} / ${og}`);
+    await api.setStage('entry', packed.body.id, { stage_party_name: vm.name });
+    expect((await rowOf('entry', packed.body.id)).incoming_label).toBe(`${vm.code} / ${og}`);
+    // Still with the party whose book the number is in: just the OG.
+    await api.setStage('entry', packed.body.id, { stage_party_name: svs.name });
+    expect((await rowOf('entry', packed.body.id)).incoming_label).toBe(og);
+    await api.setStage('entry', packed.body.id, { stage_party_name: vm.name });
+
+    // Into a warehouse: the warehouse's own prefix.
+    const stocked = await api.forward({
+      parent_src: 'entry', parent_id: packed.body.id, party_name: vm.name, sent_qty: 10, target_stage: 'Warehouse',
+    });
+    expect(stocked.status).toBe(201);
+    const stockRow = await rowOf('entry', stocked.body.id);
+    expect(stockRow.incoming_label).toBe(`${stockRow.incoming_prefix} / ${og}`);
+
+    // Sold on: nothing arrives at Third Party, so nothing is numbered there.
+    const sold = await api.forward({
+      parent_src: 'entry', parent_id: packed.body.id, party_name: vm.name, sent_qty: 5,
+      target_stage: 'Third Party', outbound_bill_no: `OB-${uid()}`,
+    });
+    expect(sold.status).toBe(201);
+    expect((await rowOf('entry', sold.body.id)).incoming_label).toBeNull();
+
+    // One search for the OG finds every lot that carries it.
+    const found = (await api.listStage({ incoming_no: og })).body.rows.map(r => r.lot_key);
+    expect(found).toEqual(expect.arrayContaining(
+      [`receipt:${receiptId}`, `entry:${packed.body.id}`, `entry:${stocked.body.id}`],
+    ));
+    // And the journey names it.
+    const journey = await api.journey('entry', stocked.body.id);
+    expect(journey.body.summary.origin_incoming_no).toBe(og);
+  });
+
+  test('two parties may use the same number without reading the same', async () => {
+    const a = await codedParty();
+    const b = await codedParty();
+    const no = gateNo();
+    const one = await stitchingOrigin(a, { incoming_no: no });
+    const two = await stitchingOrigin(b, { incoming_no: no });
+    expect((await rowOf('receipt', one.receiptId)).incoming_label).toBe(`${a.code}-${no}`);
+    expect((await rowOf('receipt', two.receiptId)).incoming_label).toBe(`${b.code}-${no}`);
+  });
+
+  test("a booking straight into a warehouse reads the warehouse's prefix", async () => {
+    const { poId, lineId } = await setupLine();
+    const no = gateNo();
+    const r = await postReceipt(poId, lineId, {
+      incoming_no: no, incoming_stage: 'Warehouse', received_dozens: 20, fresh_dozens: 20,
+    });
+    expect(r.status).toBe(201);
+    const row = await rowOf('receipt', r.body.id);
+    expect(row.incoming_label).toBe(`${row.incoming_prefix}-${no}`);
+  });
+
+  test('renaming a code relabels every lot under it', async () => {
+    const svs = await codedParty();
+    const vm = await codedParty();
+    const { receiptId, no } = await stitchingOrigin(svs);
+    const packed = await api.forward({
+      parent_src: 'receipt', parent_id: receiptId, party_name: svs.name, sent_qty: 20, target_stage: 'Packing',
+    });
+    await api.setStage('entry', packed.body.id, { stage_party_name: vm.name });
+
+    const renamed = incCode();
+    const res = await api.patchParty(svs.id, { inc_code: renamed });
+    expect(res.status).toBe(200);
+    expect((await rowOf('receipt', receiptId)).incoming_label).toBe(`${renamed}-${no}`);
+    expect((await rowOf('entry', packed.body.id)).incoming_label).toBe(`${vm.code} / ${renamed}-${no}`);
+  });
+
+  test('a number typed before digits-only prints exactly as typed', async () => {
+    const svs = await codedParty();
+    const vm = await codedParty();
+    const { receiptId } = await stitchingOrigin(svs);
+    const packed = await api.forward({
+      parent_src: 'receipt', parent_id: receiptId, party_name: svs.name, sent_qty: 20, target_stage: 'Packing',
+    });
+    await api.setStage('entry', packed.body.id, { stage_party_name: vm.name });
+    await db.execute({
+      sql: "UPDATE outbound_po_line_receipts SET incoming_no = '151 (MKC-12)' WHERE id = ?", args: [receiptId],
+    });
+    expect((await rowOf('receipt', receiptId)).incoming_label).toBe('151 (MKC-12)');
+    expect((await rowOf('entry', packed.body.id)).incoming_label).toBe(`${vm.code} / 151 (MKC-12)`);
+  });
+
+  test('the PO detail page reads the same label', async () => {
+    const svs = await codedParty();
+    const { poId, receiptId, og } = await stitchingOrigin(svs);
+    expect((await getReceipt(poId, receiptId)).incoming_label).toBe(og);
+  });
+});
+
+// The party master's Inc No code (115): optional, 2 to 5 letters, stored in
+// capitals, unique, and never a stitching prefix -- the two print in one place.
+describe('Inc No code on the party master (115)', () => {
+  test('is stored in capitals and listed', async () => {
+    const code = incCode();
+    const res = await api.createParty({ name: `Coded ${uid()}`, inc_code: code.toLowerCase(), uses: ['Stitching'] });
+    expect(res.status).toBe(201);
+    expect(res.body.inc_code).toBe(code);
+    const listed = (await api.listPartyMaster()).body.find(p => p.id === res.body.id);
+    expect(listed.inc_code).toBe(code);
+  });
+
+  test.each([['A'], ['ABCDEF'], ['V1'], ['V-M']])('refuses %p', async (code) => {
+    const res = await api.createParty({ name: `Bad ${uid()}`, inc_code: code });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('Inc No code must be 2 to 5 letters (A–Z)');
+  });
+
+  test('is unique among parties, ignoring case', async () => {
+    const first = await codedParty();
+    const res = await api.createParty({ name: `Twin ${uid()}`, inc_code: first.code.toLowerCase() });
+    expect(res.status).toBe(409);
+    expect(res.body.message).toBe(`Inc No code ${first.code} is already ${first.name}'s`);
+    // A party may restate its own.
+    const self = await api.patchParty(first.id, { inc_code: first.code });
+    expect(self.status).toBe(200);
+  });
+
+  test('may not be a stage or warehouse prefix, nor a prefix a party code', async () => {
+    const res = await api.createParty({ name: `Pfx ${uid()}`, inc_code: prefixes.Processing.prefix });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe(`Inc No code ${prefixes.Processing.prefix} is a stage / warehouse prefix — pick another`);
+
+    const party = await codedParty();
+    const prefix = await api.createPrefix({ prefix: party.code, stage: 'Processing' });
+    expect(prefix.status).toBe(400);
+    expect(prefix.body.message).toBe(`${party.code} is ${party.name}'s Inc No code — pick another prefix`);
+  });
+
+  test('can be cleared, and is audited when it changes', async () => {
+    const party = await codedParty();
+    const res = await api.patchParty(party.id, { inc_code: '' });
+    expect(res.status).toBe(200);
+    expect(res.body.inc_code).toBeNull();
+    const { rows } = await db.execute({
+      sql: `SELECT changes FROM audit_logs WHERE entity_type = 'stitching_party' AND entity_id = ?
+             ORDER BY id DESC LIMIT 1`,
+      args: [party.id],
+    });
+    expect(String(rows[0].changes)).toContain('inc_code');
+  });
+});
+
 // A challan names its SENDER -- the party holding the goods at the stage they
 // leave -- and its rate is that stage's rate. So a lot's Stage Party and Rate
 // are the party and rate on every challan out of it: one value, edited from
@@ -3141,14 +3378,16 @@ describe('Stage Party and Rate — one value with the challans out of a lot', ()
     // Naming no rate, the second challan took the lot's.
     expect((await lotOf('Stitching', 'entry', f2.body.id)).process_rate).toBe(5);
 
-    const res = await api.setStage('receipt', receiptId, { stage_party_name: 'B', stage_rate: 7 });
+    // An origin lot's party is a coded one from the master (115).
+    const b = await codedParty();
+    const res = await api.setStage('receipt', receiptId, { stage_party_name: b.name, stage_rate: 7 });
     expect(res.status).toBe(200);
-    expect(res.body.stage_party_name).toBe('B');
+    expect(res.body.stage_party_name).toBe(b.name);
     expect(res.body.stage_rate).toBe(7);
 
     for (const f of [f1, f2]) {
       const row = await lotOf('Stitching', 'entry', f.body.id);
-      expect(row.party_name).toBe('B');
+      expect(row.party_name).toBe(b.name);
       expect(row.process_rate).toBe(7);
       // The Processing rate is per metre.
       expect(row.rate_unit).toBe('metre');
@@ -3172,7 +3411,8 @@ describe('Stage Party and Rate — one value with the challans out of a lot', ()
 
   test("a new challan sets the lot's party, and takes the lot's rate when it names none", async () => {
     const { receiptId } = await processingLot({ qty: 100 });
-    await api.setStage('receipt', receiptId, { stage_party_name: 'P1', stage_rate: 9 });
+    const p1 = await codedParty();
+    await api.setStage('receipt', receiptId, { stage_party_name: p1.name, stage_rate: 9 });
     const f = await api.forward({ parent_src: 'receipt', parent_id: receiptId, party_name: 'P2', sent_qty: 20 });
     expect(f.status).toBe(201);
     expect((await lotOf('Stitching', 'entry', f.body.id)).process_rate).toBe(9);
@@ -3198,17 +3438,47 @@ describe('Stage Party and Rate — one value with the challans out of a lot', ()
   });
 
   test('a lot that has sent goods on cannot lose its party; one that has not can', async () => {
-    const { receiptId } = await processingLot({ qty: 100 });
-    await api.forward({ parent_src: 'receipt', parent_id: receiptId, party_name: 'A', sent_qty: 30 });
-    const refused = await api.setStage('receipt', receiptId, { stage_party_name: '' });
+    const { receiptId } = await processingLot({ qty: 100, process_rate: 5 });
+    const s = await api.forward({
+      parent_src: 'receipt', parent_id: receiptId, party_name: 'A', sent_qty: 50, received_dozens: 50,
+    });
+    await api.setStage('entry', s.body.id, { stage_party_name: 'S' });
+    await api.forward({ parent_src: 'entry', parent_id: s.body.id, party_name: 'S', sent_qty: 10 });
+    const refused = await api.setStage('entry', s.body.id, { stage_party_name: '' });
     expect(refused.status).toBe(400);
     expect(refused.body.message).toMatch(/can't be blank/);
 
-    const fresh = await processingLot({ qty: 100 });
-    await api.setStage('receipt', fresh.receiptId, { stage_party_name: 'X' });
-    const cleared = await api.setStage('receipt', fresh.receiptId, { stage_party_name: '' });
+    const fresh = await api.forward({
+      parent_src: 'receipt', parent_id: receiptId, party_name: 'A', sent_qty: 10, received_dozens: 10,
+    });
+    expect(fresh.status).toBe(201);
+    await api.setStage('entry', fresh.body.id, { stage_party_name: 'X' });
+    const cleared = await api.setStage('entry', fresh.body.id, { stage_party_name: '' });
     expect(cleared.status).toBe(200);
     expect(cleared.body.stage_party_name).toBeNull();
+  });
+
+  // The receipt's number is a number in its party's book -- the OG (115).
+  test("an origin lot's party must be a coded one, and can't be cleared", async () => {
+    const { receiptId } = await processingLot({ qty: 100 });
+    const cleared = await api.setStage('receipt', receiptId, { stage_party_name: '' });
+    expect(cleared.status).toBe(400);
+    expect(cleared.body.message).toBe('Stage Party is required');
+
+    const unknown = await api.setStage('receipt', receiptId, { stage_party_name: `Nobody ${uid()}` });
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.message).toBe('Stage Party not found');
+
+    const name = `Uncoded ${uid()}`;
+    await api.createParty({ name, uses: ['Processing'] });
+    const uncoded = await api.setStage('receipt', receiptId, { stage_party_name: name });
+    expect(uncoded.status).toBe(400);
+    expect(uncoded.body.message)
+      .toBe(`${name} has no Inc No code — set one in Admin → Purchase Config → Stitching Parties`);
+
+    // Restating the party it already has is never checked.
+    const same = await api.setStage('receipt', receiptId, { stage_party_name: holder.name, stage_rate: 2 });
+    expect(same.status).toBe(200);
   });
 
   test('Panchal and Third Party keep a party but no rate of their own', async () => {
@@ -3244,7 +3514,7 @@ describe('Stage Party and Rate — one value with the challans out of a lot', ()
 
   test("the Party filter matches a lot's Stage Party", async () => {
     const { receiptId } = await processingLot({ qty: 100 });
-    const name = `Needle ${uid()}`;
+    const { name } = await codedParty({ name: `Needle ${uid()}` });
     await api.setStage('receipt', receiptId, { stage_party_name: name });
     const rows = (await api.listStage({ stage: 'Processing', party_name: name })).body.rows;
     expect(rows.map(r => r.id)).toContain(receiptId);
@@ -3252,12 +3522,26 @@ describe('Stage Party and Rate — one value with the challans out of a lot', ()
 
   test("a receipt moved to another stage starts without the old stage's party and rate", async () => {
     const { poId, lineId, receiptId } = await processingLot({ qty: 100 });
-    await api.setStage('receipt', receiptId, { stage_party_name: 'Dyer', stage_rate: 3 });
-    const moved = await patchReceipt(poId, lineId, receiptId, { incoming_stage: 'Stitching', received_dozens: 40 });
+    const dyer = await codedParty();
+    await api.setStage('receipt', receiptId, { stage_party_name: dyer.name, stage_rate: 3 });
+    // A job-work stage needs its own party, named with the move (115).
+    const unnamed = await patchReceipt(poId, lineId, receiptId, { incoming_stage: 'Stitching', received_dozens: 40 });
+    expect(unnamed.status).toBe(400);
+    expect(unnamed.body.message).toBe('Stage Party is required');
+    const moved = await patchReceipt(poId, lineId, receiptId, {
+      incoming_stage: 'Stitching', received_dozens: 40, stage_party_name: holder.name,
+    });
     expect(moved.status).toBe(200);
     const receipt = await getReceipt(poId, receiptId);
-    expect(receipt.stage_party_name).toBeNull();
+    expect(receipt.stage_party_name).toBe(holder.name);
     expect(receipt.stage_rate).toBeNull();
+
+    // And moved on to a warehouse, where nobody holds it, it keeps none.
+    const stocked = await patchReceipt(poId, lineId, receiptId, {
+      incoming_stage: 'Warehouse', warehouse_id: panchalId, fresh_dozens: 40, checked_by: warehousePocId,
+    });
+    expect(stocked.status).toBe(200);
+    expect((await getReceipt(poId, receiptId)).stage_party_name).toBeNull();
   });
 });
 
@@ -3478,5 +3762,153 @@ describe('Warehouses', () => {
     const movedIn = await patchReceipt(poId, lineId, other.body.id, { incoming_stage: 'Warehouse', warehouse_id: w.id });
     expect(movedIn.status).toBe(400);
     expect(movedIn.body.message).toBe(`${w.name} is no longer active — pick another warehouse`);
+  });
+});
+
+
+// Migration 113 (client 2026-12-20): the PO receipt's Write off / Rollover on a
+// challan, measured against what is left on the lot. Write off takes the rest
+// off the lot in the same save; Rollover accepts sending more than it held.
+describe('Write off and Rollover on a challan', () => {
+  // A Stitching lot of 40 dozen, out of 96 metres.
+  async function stitchingLot() {
+    const { receiptId } = await processingLot({ qty: 100 });
+    const r = await api.forward({
+      parent_src: 'receipt', parent_id: receiptId, party_name: 'Dye',
+      sent_qty: 100, received_qty: 96, received_dozens: 40,
+    });
+    expect(r.status).toBe(201);
+    return { receiptId, id: r.body.id };
+  }
+  const stitchingRow = async (id) => findLot((await api.listStage({ stage: 'Stitching' })).body.rows, 'entry', id);
+  const toPacking = (id, grades, extra = {}) => api.forward({
+    parent_src: 'entry', parent_id: id, target_stage: 'Packing', party_name: 'Stitcher', grades, ...extra,
+  });
+
+  test('Write off takes what the challan leaves behind off the lot, in the same save', async () => {
+    const { id } = await stitchingLot();
+    const res = await toPacking(id, { Fresh: 38 }, { qty_diff_action: 'write_off', qty_diff_reason: 'shortage' });
+    expect(res.status).toBe(201);
+    expect(res.body.written_off).toBe(2);
+    expect(res.body.rolled_over).toBeNull();
+
+    const lot = await stitchingRow(id);
+    expect(lot.balance).toBe(0);
+    expect(lot.status).toBe('Forwarded');
+    // The same row the lot's own Write off makes: under the lot, with its reason.
+    const writeOffs = lot.outgoing.filter(c => c.is_write_off);
+    expect(writeOffs).toHaveLength(1);
+    expect(writeOffs[0]).toMatchObject({ sent_dozens: 2, write_off_reason: 'shortage', challan_no: null });
+
+    const { rows } = await db.execute({
+      sql: "SELECT description FROM audit_logs WHERE action_type = 'STITCHING_WRITE_OFF' AND entity_id = ?",
+      args: [writeOffs[0].id],
+    });
+    expect(rows[0].description).toMatch(/Wrote off 2 dozen at Stitching .* with challan CH-.* — shortage$/);
+  });
+
+  test('without the box, the rest simply stays on the lot', async () => {
+    const { id } = await stitchingLot();
+    expect((await toPacking(id, { Fresh: 38 })).status).toBe(201);
+    const lot = await stitchingRow(id);
+    expect(lot.balance).toBe(2);
+    expect(lot.status).toBe('Partial');
+  });
+
+  test('Write off needs something left behind, and a reason', async () => {
+    const { id } = await stitchingLot();
+    const all = await toPacking(id, { Fresh: 40 }, { qty_diff_action: 'write_off', qty_diff_reason: 'x' });
+    expect(all.status).toBe(400);
+    expect(all.body.message).toBe('Nothing to write off — this challan sends all that is left on the lot');
+    const bare = await toPacking(id, { Fresh: 38 }, { qty_diff_action: 'write_off', qty_diff_reason: '  ' });
+    expect(bare.status).toBe(400);
+    expect(bare.body.message).toBe('A reason is required to write material off');
+    // Nothing was saved by either.
+    expect((await stitchingRow(id)).balance).toBe(40);
+  });
+
+  test('more than the lot holds is refused unless rolled over', async () => {
+    const { id } = await stitchingLot();
+    const refused = await toPacking(id, { Fresh: 42 });
+    expect(refused.status).toBe(400);
+    expect(refused.body.message).toBe('Cannot send 42 dozen — only 40 dozen is left on this lot');
+
+    const noReason = await toPacking(id, { Fresh: 42 }, { qty_diff_action: 'rollover', qty_diff_reason: '' });
+    expect(noReason.status).toBe(400);
+    expect(noReason.body.message).toBe('A reason is required to roll over the excess');
+
+    const res = await toPacking(id, { Fresh: 42 }, { qty_diff_action: 'rollover', qty_diff_reason: 'extra pieces' });
+    expect(res.status).toBe(201);
+    expect(res.body.rolled_over).toBe(2);
+    expect(res.body.written_off).toBeNull();
+
+    const child = findLot((await api.listStage({ stage: 'Packing' })).body.rows, 'entry', res.body.id);
+    expect(child.received_dozens).toBe(42);
+    expect(child.rollover_reason).toBe('extra pieces');
+    // Nothing left, not a negative.
+    const lot = await stitchingRow(id);
+    expect(lot.balance).toBe(0);
+    expect(lot.status).toBe('Forwarded');
+    expect(lot.outgoing.find(c => c.id === res.body.id).rollover_reason).toBe('extra pieces');
+    // And the journey carries it.
+    const node = (await api.journey('entry', id)).body.nodes.find(n => n.src === 'entry' && n.id === res.body.id);
+    expect(node.rollover_reason).toBe('extra pieces');
+  });
+
+  test('Rollover needs an excess', async () => {
+    const { id } = await stitchingLot();
+    const res = await toPacking(id, { Fresh: 38 }, { qty_diff_action: 'rollover', qty_diff_reason: 'x' });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('Nothing to roll over — this challan does not send more than is left');
+  });
+
+  test('in metres out of Processing too', async () => {
+    const { receiptId } = await processingLot({ qty: 1000 });
+    const res = await api.forward({
+      parent_src: 'receipt', parent_id: receiptId, party_name: 'Dye',
+      sent_qty: 980, received_dozens: 400, qty_diff_action: 'write_off', qty_diff_reason: 'shrinkage',
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.written_off).toBe(20);
+    const lot = findLot((await api.listStage({ stage: 'Processing' })).body.rows, 'receipt', receiptId);
+    expect(lot.balance).toBe(0);
+    expect(lot.outgoing.find(c => c.is_write_off)).toMatchObject({ sent_qty: 20, write_off_reason: 'shrinkage' });
+  });
+
+  test('a rolled-over challan with several lines carries the reason on each', async () => {
+    const { receiptId } = await processingLot({ qty: 100 });
+    const res = await api.forward({
+      parent_src: 'receipt', parent_id: receiptId, party_name: 'Dye',
+      lines: [
+        { challan_type: 'Fresh', sent_qty: 60, received_dozens: 30 },
+        { challan_type: 'Second', sent_qty: 45, received_dozens: 20 },
+      ],
+      qty_diff_action: 'rollover', qty_diff_reason: 'remeasured at the mill',
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.rolled_over).toBe(5);
+    const rows = (await api.listStage({ stage: 'Stitching' })).body.rows;
+    for (const lineId of res.body.ids) {
+      expect(findLot(rows, 'entry', lineId).rollover_reason).toBe('remeasured at the mill');
+    }
+  });
+
+  test('a rolled-over challan still takes edits, and withdrawing it gives the lot back', async () => {
+    const { id } = await stitchingLot();
+    const res = await toPacking(id, { Fresh: 42 }, { qty_diff_action: 'rollover', qty_diff_reason: 'extra' });
+    expect(res.status).toBe(201);
+    // Its own 42 is what it may keep -- the clamped 0 plus what it sent.
+    const rate = await api.patchLot(res.body.id, { process_rate: 3 });
+    expect(rate.status).toBe(200);
+    const less = await api.patchLot(res.body.id, { grades: { Fresh: 41 } });
+    expect(less.status).toBe(200);
+    const more = await api.patchLot(res.body.id, { grades: { Fresh: 43 } });
+    expect(more.status).toBe(400);
+    // An edit never re-decides it: the boxes are ignored there.
+    expect((await api.patchLot(res.body.id, { qty_diff_action: 'rollover', qty_diff_reason: 'y', grades: { Fresh: 43 } })).status).toBe(400);
+
+    const withdrawn = await api.removeChallan(res.body.id, 'entered against the wrong lot');
+    expect(withdrawn.status).toBe(200);
+    expect((await stitchingRow(id)).balance).toBe(40);
   });
 });

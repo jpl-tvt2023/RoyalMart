@@ -1,6 +1,7 @@
 const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
 const { pairKey, normText, loadOutboundProducts } = require('../services/outboundProducts.service');
+const { rawLinkError } = require('../services/stockStatus.service');
 
 const PACKAGING_RAW_MATERIAL_FIELDS = ['category', 'item_name', 'variant', 'unit_metric'];
 const BULK_LIMIT = 2000;
@@ -190,6 +191,20 @@ async function update(req, res, next) {
     const category = listed.category;
     const itemName = listed.item_name;
     const unitMetric = listed.unit_metric;
+
+    // COUNTS AS (114): an article linked to a raw product -- on Admin ->
+    // Purchase Config -> Stock Setup, never here -- must stay one that can be:
+    // a Raw Material article counted in dozens or pieces (rawLinkError).
+    // Moving it out of Raw Material, or to another unit, would leave Stock
+    // Status counting it as stock it no longer is.
+    if (existing[0].raw_product_id != null && rawLinkError({ category, unit_metric: unitMetric })) {
+      const { rows: linked } = await db.execute({ sql: 'SELECT name FROM raw_products WHERE id = ?', args: [existing[0].raw_product_id] });
+      if (linked.length) {
+        return res.status(400).json({
+          message: `${existing[0].item_name}${existing[0].variant ? ` · ${existing[0].variant}` : ''} counts as ${linked[0].name} — unlink it under Admin → Purchase Config → Stock Setup first`,
+        });
+      }
+    }
 
     // Only a change to the (category, item_name, variant) identity can orphan
     // a vendor mapping -- a plain unit_metric edit is always safe. Rather than
