@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { ArrowLeft, Plus, Trash2, RotateCcw, Save, Download, Pencil, AlertTriangle } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 import AppShell from '../../components/layout/AppShell';
+import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import Button from '../../components/ui/Button';
 import Badge from '../../components/ui/Badge';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
@@ -23,6 +25,8 @@ import { formatDateTime } from '../../utils/formatters';
 import { gradesOf, fmtRate } from '../../utils/stitching';
 import { NOT_POC_SUFFIX } from '../../utils/checkers';
 import ReceiptModal from './ReceiptModal';
+import BillFilesCell from '../../components/bills/BillFilesCell';
+import PoBillsPanel from './PoBillsPanel';
 // The line-shape contract lives with the receipt rules, not here, so one test
 // can hold this page and ReceiptModal to the same set of fields. Dropping one
 // silently suppressed the modal's fabric fields once already.
@@ -48,6 +52,8 @@ function deriveStatus(activeLines) {
 }
 
 export default function OutboundPODetail() {
+  // Without edit on Outbound POs (111) the page is read-only, as a deleted PO is.
+  const canEdit = useRBAC().canEditPage(PAGE.OUTBOUND_POS);
   const { id } = useParams();
   const isNew = !id;
   const navigate = useNavigate();
@@ -77,6 +83,17 @@ export default function OutboundPODetail() {
   const [confirmDeleteReceipt, setConfirmDeleteReceipt] = useState(null);
   const [deletingReceipt, setDeletingReceipt] = useState(false);
   const [restoringReceiptId, setRestoringReceiptId] = useState(null);
+  // Bumped whenever the PO reloads or a receipt's bills change, so the Bills
+  // panel below re-reads its lots.
+  const [billsKey, setBillsKey] = useState(0);
+  // The panel's fresh counts, onto the receipts table's bill buttons -- a bill
+  // shared or removed there may be on receipts listed above.
+  const receiptBillCounts = useCallback((lots) => {
+    const n = new Map(lots.filter((l) => l.src === 'receipt').map((l) => [l.id, l.bill_file_count]));
+    setLines((ls) => ls.map((l) => (l.receipts?.some((r) => n.has(r.id) && n.get(r.id) !== r.bill_file_count)
+      ? { ...l, receipts: l.receipts.map((r) => (n.has(r.id) ? { ...r, bill_file_count: n.get(r.id) } : r)) }
+      : l)));
+  }, []);
 
   useEffect(() => {
     listOutboundVendors().then(setVendors).catch(() => toast.error('Failed to load vendors'));
@@ -96,6 +113,7 @@ export default function OutboundPODetail() {
         });
         setOriginalApprovedBy(data.approved_by || '');
         setLines(data.lines.map(toLineState));
+        setBillsKey((k) => k + 1);
       })
       .catch(err => {
         if (err.response?.status === 404) setNotFound(true);
@@ -178,7 +196,7 @@ export default function OutboundPODetail() {
 
   const pendingOf = (l) => Math.max(0, Number(l.qty) - Number(l.received || 0) - Number(l.short || 0));
   const liveStatus = isNew ? 'Open' : (po.status === 'Deleted' ? 'Deleted' : deriveStatus(activeLines));
-  const readOnly = po.status === 'Deleted';
+  const readOnly = po.status === 'Deleted' || !canEdit;
 
   // The metrics a line may be switched between: whatever the Outbound Product
   // List publishes for its article, plus the line's own stored value when that
@@ -623,7 +641,16 @@ export default function OutboundPODetail() {
                                 )}
                                 {receipt ? (
                                   <>
-                                    <td className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''}`}>{num(receipt.received_qty)}</td>
+                                    <td className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''}`}>
+                                      {num(receipt.received_qty)}
+                                      {/* Counted in the unit it arrived in, not
+                                          the line's (migration 112): what it
+                                          counts against the order, in the
+                                          line's unit. */}
+                                      {receipt.line_qty != null && (
+                                        <div className="text-[11px] text-gray-400">= {num(receipt.line_qty)} {l.unit_metric}</div>
+                                      )}
+                                    </td>
                                     <td className={`${tdCls} text-gray-600 ${receipt.deleted_at ? 'opacity-50' : ''}`}>
                                       {/* Falls back to the line's for a receipt
                                           taken before migration 084 — that IS
@@ -654,12 +681,30 @@ export default function OutboundPODetail() {
                                       {fmtRate(receipt.received_rate)}
                                     </td>
                                     <td className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''}`}>{num(receipt.process_rate)}</td>
-                                    <td className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''}`}>{receipt.bill_no || '—'}</td>
-                                    {/* Prefix and number read as one value: the prefix records
-                                        which stage the goods arrived at, and is what puts the lot
-                                        on a Stitching tab. */}
+                                    <td className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''}`}>
+                                      <div className="flex items-center gap-1 whitespace-nowrap">
+                                        {receipt.bill_no || '—'}
+                                        {/* The bill itself, attached here or on the
+                                            Stitching page -- a file or a photo. One
+                                            bill may cover several receipts. */}
+                                        {!receipt.deleted_at && (
+                                          <BillFilesCell
+                                            src="receipt"
+                                            id={receipt.id}
+                                            poId={id}
+                                            onChanged={() => setBillsKey((k) => k + 1)}
+                                            count={receipt.bill_file_count}
+                                            readOnly={readOnly}
+                                            title={`Bills · receipt ${receipt.incoming_label || `#${receipt.id}`}${receipt.bill_no ? ` · bill #${receipt.bill_no}` : ''}`}
+                                          />
+                                        )}
+                                      </div>
+                                    </td>
+                                    {/* Read as one value, the way every screen prints it (115):
+                                        the Stage Party's Inc No code -- or the warehouse's prefix --
+                                        then the number. The server builds it (incoming_label). */}
                                     <td
-                                      className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''} ${(receipt.flags || []).some(f => f === 'missing_incoming_no' || f === 'missing_incoming_stage' || f === 'missing_warehouse') ? 'text-amber-600' : ''}`}
+                                      className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''} ${(receipt.flags || []).some(f => f === 'missing_incoming_no' || f === 'non_numeric_incoming_no' || f === 'missing_incoming_stage' || f === 'missing_warehouse') ? 'text-amber-600' : ''}`}
                                       title={receiptIncomingHint(receipt)}
                                     >
                                       {/* Bought straight into Third Party (091): no incoming number
@@ -668,11 +713,11 @@ export default function OutboundPODetail() {
                                       {receipt.direct_stage
                                         ? <span className="text-gray-600">Sold · <span className="font-mono">{receipt.outbound_bill_no || '—'}</span></span>
                                         : receipt.incoming_no
-                                          ? <span className="font-mono">{receipt.incoming_prefix || ''}{receipt.incoming_no}</span>
+                                          ? <span className="font-mono">{receipt.incoming_label || receipt.incoming_no}</span>
                                           : '—'}
                                       {/* Colour alone is not a signal everyone can see, so the
                                           flagged state also carries a glyph. */}
-                                      {(receipt.flags || []).some(f => f === 'missing_incoming_stage' || f === 'missing_warehouse') && <span className="ml-1">⚠</span>}
+                                      {(receipt.flags || []).some(f => f === 'non_numeric_incoming_no' || f === 'missing_incoming_stage' || f === 'missing_warehouse') && <span className="ml-1">⚠</span>}
                                       {/* Where the goods sit, by name -- a prefix
                                           says so only to someone who knows the
                                           codes, and goods off the Stitching page
@@ -756,6 +801,10 @@ export default function OutboundPODetail() {
             )}
           </div>
 
+          {/* Every bill of this PO: the vendor's, on receipts, and the job-work
+              bills on challans at each stage the goods went through after. */}
+          {!isNew && <PoBillsPanel poId={id} readOnly={readOnly} refreshKey={billsKey} onLots={receiptBillCounts} />}
+
           {!readOnly && (
             <div className="flex justify-end gap-3">
               <Button variant="ghost" type="button" onClick={() => navigate('/outbound/purchase-orders')}>Cancel</Button>
@@ -827,6 +876,7 @@ const receiptIncomingHint = (r) => {
   if (flags.includes('missing_warehouse')) return FLAG_META.missing_warehouse.hint;
   if (flags.includes('missing_incoming_stage')) return FLAG_META.missing_incoming_stage.hint;
   if (flags.includes('missing_incoming_no')) return FLAG_META.missing_incoming_no.hint;
+  if (flags.includes('non_numeric_incoming_no')) return FLAG_META.non_numeric_incoming_no.hint;
   if (r.warehouse_name) return `In ${r.warehouse_name}`;
   return undefined;
 };

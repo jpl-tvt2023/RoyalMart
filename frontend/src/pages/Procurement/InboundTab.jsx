@@ -8,6 +8,7 @@ import Modal from '../../components/ui/Modal';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import Legend from '../../components/ui/Legend';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import { useSessionState, hasSessionState } from '../../hooks/useSessionState';
 import { formatDateTime } from '../../utils/formatters';
 import { getDefaults, getRequirements, getVendorCounts, markOrdered, listBatches, undoBatch } from '../../api/procurement.api';
@@ -27,7 +28,7 @@ const EMPTY = { pos: [], raw_products: [], po_count: 0, unmapped_line_count: 0, 
 const ORDERED_LEGEND = [{ swatch: 'bg-green-100', label: 'Already marked as ordered' }];
 
 export default function InboundTab() {
-  const { canEdit } = useRBAC();
+  const canEdit = useRBAC().canEditPage(PAGE.PROCUREMENT);
 
   const [data, setData] = useState(EMPTY);
   const [loading, setLoading] = useState(true);

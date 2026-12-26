@@ -5,6 +5,8 @@ import {
   emptyLine, toLineState, EMPTY_RECEIPT, NOTE_MAX, receiptIsGraded, receiptGradeTotal,
   receiptSettledDozens, receiptTakesMetres, receiptChoiceKey, fromReceiptChoiceKey,
   receiptTakesChecker,
+  receiptUnitOptions, defaultReceiptUnit, receiptTypesLineQty, lineQtyOf,
+  PARTY_MSG, receiptTakesParty, stagePartyOptions,
 } from '../receiptFields';
 import { STAGES, umKind } from '../../../utils/stitching';
 
@@ -16,7 +18,7 @@ const pieces = { qty: 1000, received: 0, short: 0, goes_to_stitching: 1, unit_me
 // The minimum a receipt needs before the fabric rules are the thing failing.
 const valid = {
   received_qty: 10, unit_metric: 'taga', received_rate: 10, bill_no: 'B-1',
-  incoming_no: 'IN-1', incoming_stage: 'Processing', qty_in_metres: 400,
+  incoming_no: '1', incoming_stage: 'Processing', qty_in_metres: 400, stage_party_name: 'Vicky Mhatre',
 };
 
 describe('isStitchingLine', () => {
@@ -192,8 +194,8 @@ describe('receiptFieldError', () => {
   });
 
   // Every receipt carries the unit it was counted in, fabric or not. The form
-  // fills it from the line and offers no way to change it, so a blank one means
-  // a line that has no unit of its own.
+  // fills it -- the article's arrival unit, else the line's (112) -- and offers
+  // only those, so a blank one means a line that has no unit of its own.
   //
   // LAST of the rules, matching where the server puts it: a body missing both
   // this and something earlier must report the earlier one, because the first
@@ -280,7 +282,28 @@ describe('receiptFieldError', () => {
   });
 
   test('a UM in metres needs no metres typed', () => {
-    expect(receiptFieldError({ ...valid, unit_metric: 'mtr', qty_in_metres: '' }, { line: fabric })).toBeNull();
+    const inMetres = { ...fabric, unit_metric: 'mtr' };
+    expect(receiptFieldError({ ...valid, unit_metric: 'mtr', qty_in_metres: '' }, { line: inMetres })).toBeNull();
+    // Received in mtr against a line ordered in taga (112): still no metres
+    // typed -- Received Qty is the metres -- but the taga it counts is.
+    const taga = { ...fabric, receive_unit_metric: 'mtr' };
+    expect(receiptFieldError({ ...valid, unit_metric: 'mtr', qty_in_metres: '' }, { line: taga }))
+      .toBe('Qty in taga is required');
+    expect(receiptFieldError({ ...valid, unit_metric: 'mtr', qty_in_metres: '', line_qty: '36' }, { line: taga }))
+      .toBeNull();
+  });
+
+  // The gate register's number, digits only (2026-12-19): the stage code before
+  // it is never typed. Leading zeros and surrounding spaces are fine.
+  test('the Incoming No is digits only, on fabric and on packaging alike', () => {
+    for (const ok of ['0077', '349', ' 349 ']) {
+      expect(receiptFieldError({ ...valid, incoming_no: ok }, { line: fabric })).toBeNull();
+    }
+    for (const bad of ['IN-1', 'PNL349', '01/july', '151 (MKC-12)', '3.5', '-1']) {
+      expect(receiptFieldError({ ...valid, incoming_no: bad }, { line: fabric })).toBe('Incoming No must be a number (digits only)');
+    }
+    expect(receiptFieldError({ ...valid, incoming_no: 'IN-1', incoming_stage: '', qty_in_metres: '', warehouse_id: '1' }, { line: packaging }))
+      .toBe('Incoming No must be a number (digits only)');
   });
 
   test('a sale takes no incoming number, and needs our bill and a checker', () => {
@@ -288,7 +311,7 @@ describe('receiptFieldError', () => {
       ...valid, incoming_stage: 'Third Party', incoming_no: '', fresh_dozens: '5',
       second_dozens: '0', third_dozens: '0', outbound_bill_no: '', checked_by: '',
     };
-    expect(receiptFieldError({ ...sale, incoming_no: 'IN-1' }, { line: fabric }))
+    expect(receiptFieldError({ ...sale, incoming_no: '1' }, { line: fabric }))
       .toBe('Third Party takes no Incoming No — nothing arrives there');
     expect(receiptFieldError(sale, { line: fabric }))
       .toBe('Outbound Bill No is required when sending to a third party');
@@ -384,5 +407,122 @@ describe('toLineState — the page/modal line contract', () => {
   test('emptyLine and toLineState agree on their fields', () => {
     expect(Object.keys(toLineState(serverRow)).sort())
       .toEqual(Object.keys(emptyLine()).sort());
+  });
+});
+
+// Migration 112: a receipt may be counted in the unit the goods ARRIVE in --
+// Socks in pcs against a line ordered in doz, fabric in mtr against Taga -- and
+// the line goes on counting in its own unit. Twins of receiptUnitsFor and
+// lineQtyFor on the server.
+describe('receipts in the unit the goods arrive in', () => {
+  const socks = { qty: 300, received: 0, short: 0, unit_metric: 'doz', receive_unit_metric: 'pcs' };
+  const bundle = { ...fabric, qty: 348, receive_unit_metric: 'mtr' };
+
+  test('the arrival unit is offered first, and is where a new receipt starts', () => {
+    expect(receiptUnitOptions(socks)).toEqual(['pcs', 'doz']);
+    expect(defaultReceiptUnit(socks)).toBe('pcs');
+    // No arrival unit: the line's alone, as before.
+    expect(receiptUnitOptions(fabric)).toEqual(['taga']);
+    expect(defaultReceiptUnit(fabric)).toBe('taga');
+    // An edited receipt keeps its own unit on offer, once.
+    expect(receiptUnitOptions(fabric, 'mtr')).toEqual(['taga', 'mtr']);
+    expect(receiptUnitOptions(socks, 'PCS')).toEqual(['pcs', 'doz']);
+  });
+
+  test('pieces against dozens are worked out; metres against taga are typed', () => {
+    expect(receiptTypesLineQty({ unit_metric: 'pcs' }, socks)).toBe(false);
+    expect(lineQtyOf({ unit_metric: 'pcs', received_qty: '3600' }, socks)).toBe(300);
+    expect(lineQtyOf({ unit_metric: 'pcs', received_qty: '3605' }, socks)).toBe(300.42);
+    expect(receiptTypesLineQty({ unit_metric: 'mtr' }, bundle)).toBe(true);
+    expect(lineQtyOf({ unit_metric: 'mtr', received_qty: '3075', line_qty: '36' }, bundle)).toBe(36);
+    expect(lineQtyOf({ unit_metric: 'mtr', received_qty: '3075', line_qty: '' }, bundle)).toBeNull();
+    // In the line's own unit, in any casing, the quantity is the figure.
+    expect(receiptTypesLineQty({ unit_metric: 'DOZ' }, socks)).toBe(false);
+    expect(lineQtyOf({ unit_metric: 'DOZ', received_qty: '250' }, socks)).toBe(250);
+  });
+
+  test("the Qty difference is measured in the line's unit", () => {
+    expect(qtyDifference(lineQtyOf({ unit_metric: 'pcs', received_qty: '3600' }, socks), socks)).toBe(0);
+    expect(qtyDifference(lineQtyOf({ unit_metric: 'pcs', received_qty: '3000' }, socks), socks)).toBe(-50);
+  });
+
+  // Straight after Received Qty, the server's slot: a body missing the Taga and
+  // the Bill No reports the Taga; one missing the quantity reports that first.
+  test('Qty in <line unit> is asked straight after Received Qty', () => {
+    const body = { ...valid, unit_metric: 'mtr', qty_in_metres: '', line_qty: '' };
+    expect(receiptFieldError({ ...body, bill_no: '' }, { line: bundle })).toBe('Qty in taga is required');
+    expect(receiptFieldError({ ...body, received_qty: '' }, { line: bundle })).toBe('Received Qty is required');
+    expect(receiptFieldError({ ...body, line_qty: '0' }, { line: bundle })).toBe('Qty in taga must be a number > 0');
+    // Socks in pcs: nothing extra to type.
+    const pcs = { received_qty: 3600, unit_metric: 'pcs', received_rate: 30.75, bill_no: 'B-1', checked_by: '3', warehouse_id: '1' };
+    expect(receiptFieldError(pcs, { line: socks })).toBeNull();
+  });
+
+  test('the line carries its arrival unit to the modal', () => {
+    expect(toLineState({ id: 1, category: 'Raw Material', item_name: 'Socks', unit_metric: 'doz', receive_unit_metric: 'pcs' })
+      .receive_unit_metric).toBe('pcs');
+    expect(toLineState({ id: 1, category: 'Raw Material', item_name: 'Socks', unit_metric: 'doz' })
+      .receive_unit_metric).toBeNull();
+  });
+});
+
+// THE STAGE PARTY (115): who holds the goods at Processing, Stitching or
+// Packing, and whose Inc No code prints before the number. Twin of
+// receiptPartyCheck in outboundPOs.controller.js -- same slot, same messages.
+describe('the Stage Party on a receipt', () => {
+  const parties = [
+    { name: 'Vicky Mhatre', inc_code: 'VM', is_active: 1, uses: ['Packing', 'Processing'] },
+    { name: 'Alok Dying', inc_code: null, is_active: 1, uses: ['Processing'] },
+    { name: 'Old Hands', inc_code: 'OH', is_active: 0, uses: ['Processing'] },
+    { name: 'Mahakali creation', inc_code: 'MKC', is_active: 1, uses: ['Stitching'] },
+  ];
+  const party = (over = {}) => ({ parties, stored: null, stageMoved: false, ...over });
+
+  test('is asked only at the job-work stages of a stitching line', () => {
+    expect(receiptTakesParty(fabric, 'Processing')).toBe(true);
+    expect(receiptTakesParty(fabric, 'Packing')).toBe(true);
+    expect(receiptTakesParty(fabric, 'Warehouse')).toBe(false);
+    expect(receiptTakesParty(fabric, 'Third Party')).toBe(false);
+    expect(receiptTakesParty(packaging, 'Processing')).toBe(false);
+  });
+
+  test('is checked straight after the stage, before Received Qty', () => {
+    expect(receiptFieldError({ ...valid, stage_party_name: '', received_qty: '' }, { line: fabric }))
+      .toBe(PARTY_MSG.required);
+  });
+
+  test('must be a known, active party tagged for the stage, with an Inc No code', () => {
+    const at = (name, stage = 'Processing') =>
+      receiptFieldError({ ...valid, incoming_stage: stage, stage_party_name: name }, { line: fabric, party: party() });
+    expect(at('Vicky Mhatre')).toBeNull();
+    expect(at('vicky mhatre')).toBeNull();
+    expect(at('Nobody')).toBe(PARTY_MSG.notFound);
+    expect(at('Old Hands')).toBe('Old Hands is no longer active — pick another party');
+    expect(at('Mahakali creation')).toBe('Mahakali creation does not work at Processing');
+    expect(at('Alok Dying'))
+      .toBe('Alok Dying has no Inc No code — set one in Admin → Purchase Config → Stitching Parties');
+  });
+
+  test('the party an edited receipt already holds is not judged again, unless the stage moves', () => {
+    const body = { ...valid, stage_party_name: 'Old Hands' };
+    expect(receiptFieldError(body, { line: fabric, party: party({ stored: 'Old Hands' }) })).toBeNull();
+    expect(receiptFieldError(body, { line: fabric, party: party({ stored: 'Old Hands', stageMoved: true }) }))
+      .toBe('Old Hands is no longer active — pick another party');
+  });
+
+  test('only "required" is judged while the list is still loading', () => {
+    expect(receiptFieldError({ ...valid, stage_party_name: 'Nobody' }, { line: fabric })).toBeNull();
+  });
+
+  test('the dropdown offers active parties tagged for the stage, plus the one already held', () => {
+    expect(stagePartyOptions(parties, 'Processing').map(p => p.name)).toEqual(['Vicky Mhatre', 'Alok Dying']);
+    expect(stagePartyOptions(parties, 'Processing', 'Old Hands').map(p => p.name))
+      .toEqual(['Vicky Mhatre', 'Alok Dying', 'Old Hands']);
+    expect(stagePartyOptions(null, 'Processing', 'Gone Co').map(p => p.name)).toEqual(['Gone Co']);
+  });
+
+  test("the messages are the server's, verbatim", () => {
+    expect(PARTY_MSG.onlyAt).toBe('A Stage Party applies only at Processing, Stitching or Packing');
+    expect(PARTY_MSG.locked).toBe('This lot has challans out of it — change its Stage Party on the Stitching page');
   });
 });

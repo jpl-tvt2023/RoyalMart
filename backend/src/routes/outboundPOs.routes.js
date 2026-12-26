@@ -1,11 +1,11 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
-const { allowRoles, ALL_ROLES } = require('../middleware/rbac');
+const { requirePage } = require('../middleware/rbac');
 const outboundPOs = require('../controllers/outboundPOs.controller');
 
-const canView  = allowRoles(...ALL_ROLES);
+const canView  = requirePage('outbound_pos', 'view');
 // Outbound POs are editable by any logged-in user; every change is audited.
-const canAdmin = allowRoles(...ALL_ROLES);
+const canAdmin = requirePage('outbound_pos', 'edit');
 
 router.get('/',                 auth, canView,  outboundPOs.list);
 router.get('/item-name-counts', auth, canView,  outboundPOs.getItemNameCounts);

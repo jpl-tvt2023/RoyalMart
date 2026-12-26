@@ -1,10 +1,13 @@
 const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
-const { userHasRole } = require('../services/userRoles.service');
+const { userHasRole, userIsActive, INACTIVE_USER } = require('../services/userRoles.service');
 const { isValidDateString } = require('../utils/dateValidation');
 const { ensureRtvRow } = require('./rtv.controller');
 const { QUALIFIES_SQL: RTV_QUALIFIES_SQL, rtvQualifies } = require('../services/rtv.service');
-const { billNoError, billNoConflicts, isBillNoUniqueViolation } = require('../services/billNo');
+const {
+  storedBills, billsText, billNoError, billDateError, billNoConflicts, isBillNoUniqueViolation,
+} = require('../services/billNo');
+const { holds } = require('../services/permissions');
 
 const ORDER_SUMMARY_FIELDS = [
   'office_poc', 'warehouse_poc', 'status', 'dispatch_date', 'courier_id', 'tracking_id', 'box',
@@ -12,12 +15,59 @@ const ORDER_SUMMARY_FIELDS = [
   'discrepancy_qty', 'discrepancy_number', 'note', 'delivery_code', 'party_name',
 ];
 
+// Three pages write through PATCH /:poId (111). Order Summary edit may write
+// every field above. Builty edit and GRN edit may write only the fields their
+// page shows -- the frontend sends only what was edited, so a Builty save
+// carries these and nothing else.
+const BUILTY_FIELDS = ['bill_no', 'bill_date', 'party_name'];
+const GRN_FIELDS = [
+  'appointment_date', 'asn', 'appointment_id', 'grn_status', 'grn_date', 'grn_qty', 'grn_number',
+  'discrepancy_qty', 'discrepancy_number', 'note', 'delivery_code',
+];
+const FIELD_LABELS = { order_summary: 'Order Summary', builty: 'Builty', grn: 'GRN' };
+
+// The first field in `body` this user may not write, as an error, or null.
+function fieldsError(user, body) {
+  if (holds(user, 'order_summary', 'edit')) return null;
+  const builty = holds(user, 'builty', 'edit');
+  const grn = holds(user, 'grn', 'edit');
+  for (const f of ORDER_SUMMARY_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(body || {}, f)) continue;
+    if (builty && BUILTY_FIELDS.includes(f)) continue;
+    if (grn && GRN_FIELDS.includes(f)) continue;
+    const page = BUILTY_FIELDS.includes(f) ? 'builty' : GRN_FIELDS.includes(f) ? 'grn' : 'order_summary';
+    return `You don't have edit access to ${FIELD_LABELS[page]} (${f})`;
+  }
+  return null;
+}
+
 // Box is only tracked for the Now/Minutes quick-commerce vendors. Keep this
 // list in sync with BOX_VENDORS in frontend OrderSummaryList.jsx.
 const BOX_VENDORS = ['Now', 'Minutes'];
-const { buildPagination, buildOrderBy } = require('./marketplacePO.controller');
+const { buildPagination, buildOrderBy, PICKUP_DATE_VENDORS } = require('./marketplacePO.controller');
 
 const VALID_STATUSES = ['Open', 'Closed'];
+
+// The GRN page's "All" vendor tab: every active vendor, the same set its
+// per-vendor tabs show.
+const ALL_VENDORS = 'All';
+const ACTIVE_VENDOR_SQL = 'p.vendor IN (SELECT name FROM vendors WHERE is_active = 1)';
+
+// GRN statuses that are done with: the expiry card and its filter skip these.
+const GRN_CLOSED_STATUSES = ['Returned to Vendor', 'Delivered - GRN Received'];
+
+// Expiry-date window (expiry_from / expiry_to, YYYY-MM-DD). Only the PO's
+// expiry date counts: pickup-date vendors (Amazon, Flipkart) are left out.
+function addExpiryFilter(query, conditions, args) {
+  const { expiry_from, expiry_to } = query;
+  const from = isValidDateString(expiry_from) ? expiry_from : null;
+  const to   = isValidDateString(expiry_to) ? expiry_to : null;
+  if (!from && !to) return;
+  if (from) { conditions.push('p.po_expiry_date >= ?'); args.push(from); }
+  if (to)   { conditions.push('p.po_expiry_date <= ?'); args.push(to); }
+  conditions.push(`p.vendor NOT IN (${PICKUP_DATE_VENDORS.map(() => '?').join(', ')})`);
+  args.push(...PICKUP_DATE_VENDORS);
+}
 
 const COMPUTED_GRN_STATUS_SQL =
   "COALESCE(p.grn_status, CASE WHEN p.status = 'Closed' THEN 'Pending' ELSE 'Yet to Dispatch' END)";
@@ -81,7 +131,8 @@ async function list(req, res, next) {
     const conditions = [];
     const args = [];
     if (po_id) { conditions.push('p.po_id LIKE ?'); args.push(`%${po_id}%`); }
-    if (vendor) { conditions.push('p.vendor = ?'); args.push(vendor); }
+    if (vendor === ALL_VENDORS) conditions.push(ACTIVE_VENDOR_SQL);
+    else if (vendor) { conditions.push('p.vendor = ?'); args.push(vendor); }
     if (vendor_po_id) { conditions.push('p.vendor_po_id LIKE ?'); args.push(`%${vendor_po_id}%`); }
     if (city) { conditions.push('p.city = ?'); args.push(city); }
     if (po_date_from) { conditions.push('p.po_date >= ?'); args.push(po_date_from); }
@@ -126,6 +177,7 @@ async function list(req, res, next) {
     }
     if (appointment_date_from) { conditions.push('p.appointment_date >= ?'); args.push(appointment_date_from); }
     if (appointment_date_to)   { conditions.push('p.appointment_date <= ?'); args.push(appointment_date_to); }
+    addExpiryFilter(req.query, conditions, args);
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
 
     const orderBy = buildOrderBy(req.query, SORT_COLUMNS);
@@ -210,6 +262,8 @@ async function updateOne(req, res, next) {
     if (current.status === 'Deleted') return res.status(409).json({ message: 'PO is deleted. Restore it before editing.' });
 
     const has = (k) => Object.prototype.hasOwnProperty.call(req.body, k);
+    const accessErr = fieldsError(req.user, req.body);
+    if (accessErr) return res.status(403).json({ message: accessErr, code: 'NO_PAGE_ACCESS' });
 
     let officePoc = current.office_poc;
     if (has('office_poc')) {
@@ -217,6 +271,9 @@ async function updateOne(req, res, next) {
       if (v != null) {
         const ok = await userHasRole(v, 'Office_POC');
         if (!ok) return res.status(400).json({ message: 'Selected user is not an Office_POC' });
+        if (Number(v) !== Number(current.office_poc) && !(await userIsActive(v))) {
+          return res.status(400).json({ message: INACTIVE_USER });
+        }
       }
       officePoc = v == null ? null : Number(v);
     }
@@ -226,6 +283,9 @@ async function updateOne(req, res, next) {
       if (v != null) {
         const ok = await userHasRole(v, 'Warehouse_POC');
         if (!ok) return res.status(400).json({ message: 'Selected user is not a Warehouse_POC' });
+        if (Number(v) !== Number(current.warehouse_poc) && !(await userIsActive(v))) {
+          return res.status(400).json({ message: INACTIVE_USER });
+        }
       }
       warehousePoc = v == null ? null : Number(v);
     }
@@ -354,21 +414,20 @@ async function updateOne(req, res, next) {
 
     let nextBox = current.box;
 
+    // One bill no, or one per line for a PO billed on several invoices.
     let nextBillNo = current.bill_no;
+    const billNoTaken = (dup) => res.status(409).json({
+      error: 'bill_no_duplicate',
+      message: `Bill no "${dup[0]?.bill || billsText(nextBillNo)}" is already used on PO ${dup[0]?.po_id || 'another PO'}`,
+      conflicts: dup,
+    });
     if (has('bill_no')) {
-      const b = req.body.bill_no;
-      nextBillNo = (b == null || String(b).trim() === '') ? null : String(b).trim();
+      nextBillNo = storedBills(req.body.bill_no);
       const formatError = nextBillNo && billNoError(nextBillNo);
       if (formatError) return res.status(400).json({ message: formatError });
       if (nextBillNo && nextBillNo !== current.bill_no) {
         const dup = await billNoConflicts(db, nextBillNo, poId);
-        if (dup.length) {
-          return res.status(409).json({
-            error: 'bill_no_duplicate',
-            message: `Bill no "${nextBillNo}" is already used on PO ${dup[0].po_id}`,
-            conflicts: dup,
-          });
-        }
+        if (dup.length) return billNoTaken(dup);
       }
     }
 
@@ -428,7 +487,10 @@ async function updateOne(req, res, next) {
     };
 
     try {
-      if (has('bill_date')) nextBillDate = parseDateField(req.body.bill_date, 'bill_date');
+      if (has('bill_date')) {
+        nextBillDate = storedBills(req.body.bill_date);
+        if (nextBillDate) nextBillDate.split('\n').forEach((d) => parseDateField(d, 'bill_date'));
+      }
       if (has('appointment_date')) nextAppointmentDate = parseDateField(req.body.appointment_date, 'appointment_date');
       if (has('asn')) {
         const a = req.body.asn;
@@ -481,10 +543,10 @@ async function updateOne(req, res, next) {
     // saves from other pages (e.g. Order Summary) that never touch bill_no/bill_date
     // aren't rejected because of an existing bill_no in the DB.
     if (has('bill_no') || has('bill_date')) {
-      // Bill date is mandatory whenever a bill no is set (new or existing value).
-      if (nextBillNo && !nextBillDate) {
-        return res.status(400).json({ message: 'Bill date is required when setting a bill no' });
-      }
+      // Bill date is mandatory whenever a bill no is set (new or existing
+      // value), one for each bill.
+      const dateError = nextBillNo && billDateError(nextBillNo, nextBillDate);
+      if (dateError) return res.status(400).json({ message: dateError });
       // Clearing the bill no clears its date too.
       if (!nextBillNo) nextBillDate = null;
     }
@@ -540,6 +602,15 @@ async function updateOne(req, res, next) {
 
     const tx = await db.transaction('write');
     try {
+      // Asked again now that no other save can come in between: the UNIQUE
+      // index can't see one number among several.
+      if (nextBillNo && nextBillNo !== current.bill_no) {
+        const dup = await billNoConflicts(tx, nextBillNo, poId);
+        if (dup.length) {
+          await tx.rollback();
+          return billNoTaken(dup);
+        }
+      }
       await tx.execute({
         sql: `UPDATE marketplace_pos
               SET office_poc = ?, warehouse_poc = ?, status = ?, dispatch_date = ?,
@@ -578,7 +649,7 @@ async function updateOne(req, res, next) {
         client: tx,
         userId: req.user.id,
         actionType: 'ORDER_SUMMARY_UPDATE',
-        description: `Order Summary update on ${poId}: status=${nextStatus}, dispatch_date=${nextDispatchDate || '—'}, office_poc=${officePoc || '—'}, warehouse_poc=${warehousePoc || '—'}, courier_id=${nextCourierId || '—'}, tracking_id=${nextTrackingId || '—'}, box=${nextBox == null ? '—' : nextBox}, bill_no=${nextBillNo || '—'}, bill_date=${nextBillDate || '—'}, appointment_date=${nextAppointmentDate || '—'}, asn=${nextAsn || '—'}, appointment_id=${nextAppointmentId || '—'}, grn_status=${nextGrnStatus || '—'}, grn_date=${nextGrnDate || '—'}, grn_qty=${nextGrnQty == null ? '—' : nextGrnQty}, grn_number=${nextGrnNumber || '—'}, discrepancy_qty=${nextDiscrepancyQty == null ? '—' : nextDiscrepancyQty}, discrepancy_number=${nextDiscrepancyNumber || '—'}, note=${nextNote ? '"' + nextNote.slice(0, 60) + (nextNote.length > 60 ? '…' : '') + '"' : '—'}, delivery_code=${nextDeliveryCode || '—'}${trackingDuplicateConfirmed ? ' (duplicate tracking ID confirmed)' : ''}`,
+        description: `Order Summary update on ${poId}: status=${nextStatus}, dispatch_date=${nextDispatchDate || '—'}, office_poc=${officePoc || '—'}, warehouse_poc=${warehousePoc || '—'}, courier_id=${nextCourierId || '—'}, tracking_id=${nextTrackingId || '—'}, box=${nextBox == null ? '—' : nextBox}, bill_no=${billsText(nextBillNo) || '—'}, bill_date=${billsText(nextBillDate) || '—'}, appointment_date=${nextAppointmentDate || '—'}, asn=${nextAsn || '—'}, appointment_id=${nextAppointmentId || '—'}, grn_status=${nextGrnStatus || '—'}, grn_date=${nextGrnDate || '—'}, grn_qty=${nextGrnQty == null ? '—' : nextGrnQty}, grn_number=${nextGrnNumber || '—'}, discrepancy_qty=${nextDiscrepancyQty == null ? '—' : nextDiscrepancyQty}, discrepancy_number=${nextDiscrepancyNumber || '—'}, note=${nextNote ? '"' + nextNote.slice(0, 60) + (nextNote.length > 60 ? '…' : '') + '"' : '—'}, delivery_code=${nextDeliveryCode || '—'}${trackingDuplicateConfirmed ? ' (duplicate tracking ID confirmed)' : ''}`,
         entityType: 'marketplace_po',
         entityRef: poId,
         changes,
@@ -590,14 +661,7 @@ async function updateOne(req, res, next) {
       // Safety net for races: the pre-check above can miss a bill_no grabbed by a
       // concurrent save, in which case the UNIQUE index rejects the UPDATE. Surface
       // it as the same 409 the pre-check returns instead of a 500.
-      if (isBillNoUniqueViolation(e)) {
-        const dup = await billNoConflicts(db, nextBillNo, poId);
-        return res.status(409).json({
-          error: 'bill_no_duplicate',
-          message: `Bill no "${nextBillNo}" is already used on PO ${dup[0]?.po_id || 'another PO'}`,
-          conflicts: dup,
-        });
-      }
+      if (isBillNoUniqueViolation(e)) return billNoTaken(await billNoConflicts(db, nextBillNo, poId));
       throw e;
     }
   } catch (err) { next(err); }
@@ -623,6 +687,7 @@ async function bulkUpdate(req, res, next) {
       if (v != null) {
         const ok = await userHasRole(v, 'Office_POC');
         if (!ok) return res.status(400).json({ message: 'Selected user is not an Office_POC' });
+        if (!(await userIsActive(v))) return res.status(400).json({ message: INACTIVE_USER });
         officePocValue = Number(v);
       }
     }
@@ -632,6 +697,7 @@ async function bulkUpdate(req, res, next) {
       if (v != null) {
         const ok = await userHasRole(v, 'Warehouse_POC');
         if (!ok) return res.status(400).json({ message: 'Selected user is not a Warehouse_POC' });
+        if (!(await userIsActive(v))) return res.status(400).json({ message: INACTIVE_USER });
         warehousePocValue = Number(v);
       }
     }
@@ -757,6 +823,7 @@ async function countsByVendor(req, res, next) {
     }
     if (appointment_date_from) { conditions.push('p.appointment_date >= ?'); args.push(appointment_date_from); }
     if (appointment_date_to)   { conditions.push('p.appointment_date <= ?'); args.push(appointment_date_to); }
+    addExpiryFilter(req.query, conditions, args);
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
 
     const { rows } = await db.execute({
@@ -877,6 +944,29 @@ async function grnAppointmentCounts(req, res, next) {
   } catch (err) { next(err); }
 }
 
+// The GRN page's expiry card: POs across all active vendors whose expiry date
+// falls in [from, to] and whose GRN is still open (not returned to vendor, not
+// GRN received). PO status (Open/Closed) does not matter. The client sends
+// its own today and today+7, so the window matches the user's calendar.
+async function grnExpiryCount(req, res, next) {
+  try {
+    const { from, to } = req.query;
+    if (!isValidDateString(from) || !isValidDateString(to)) {
+      return res.status(400).json({ message: 'from and to are required (YYYY-MM-DD)' });
+    }
+    const conditions = ["p.status <> 'Deleted'", ACTIVE_VENDOR_SQL];
+    const args = [];
+    addExpiryFilter({ expiry_from: from, expiry_to: to }, conditions, args);
+    conditions.push(`${COMPUTED_GRN_STATUS_SQL} NOT IN (${GRN_CLOSED_STATUSES.map(() => '?').join(', ')})`);
+    args.push(...GRN_CLOSED_STATUSES);
+    const { rows } = await db.execute({
+      sql: `SELECT COUNT(*) AS count FROM marketplace_pos p WHERE ${conditions.join(' AND ')}`,
+      args,
+    });
+    res.json({ count: Number(rows[0]?.count) || 0 });
+  } catch (err) { next(err); }
+}
+
 // Assignable POC roster for the Office/Warehouse POC dropdowns. Returns only
 // users tagged Office_POC/Warehouse_POC (id, name, roles) and is open to all
 // roles — unlike the Admin-only GET /users — so Employees can assign POCs.
@@ -886,7 +976,7 @@ async function pocUsers(req, res, next) {
       `SELECT u.id, u.name, ur.role
        FROM users u
        JOIN user_roles ur ON ur.user_id = u.id
-       WHERE ur.role IN ('Office_POC', 'Warehouse_POC')
+       WHERE ur.role IN ('Office_POC', 'Warehouse_POC') AND u.is_active = 1
        ORDER BY u.name COLLATE NOCASE`
     );
     const byId = new Map();
@@ -899,4 +989,4 @@ async function pocUsers(req, res, next) {
   } catch (err) { next(err); }
 }
 
-module.exports = { list, updateOne, bulkUpdate, countsByVendor, countsByPoc, grnAppointments, grnAppointmentCounts, pocUsers };
+module.exports = { list, updateOne, bulkUpdate, countsByVendor, countsByPoc, grnAppointments, grnAppointmentCounts, grnExpiryCount, pocUsers };

@@ -4,7 +4,7 @@ async function seed(db) {
   // Login is by `username`. `email` is retained as a vestigial NOT NULL UNIQUE column
   // (no longer used for login); seed it from the username so the constraint is satisfied.
   const users = [
-    { name: 'System Admin',     username: 'admin',  password: 'RoyalMart#Admin', roles: ['Admin'] },
+    { name: 'System Admin',     username: 'admin',  password: 'RoyalMart#Admin24', roles: ['Admin'] },
     { name: 'Keshav Lohia',     username: 'keshav', password: 'RoyalMart#Owner', roles: ['Owner'] },
     { name: 'Royal Mart Owner', username: 'owner',  password: 'RoyalMart#Owner', roles: ['Owner'] },
   ];

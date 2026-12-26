@@ -2,7 +2,7 @@ const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
 const { userHasRole } = require('../services/userRoles.service');
 const {
-  STAGES, OPEN_STATUSES, EPSILON, isValidStage, nextStage,
+  STAGES, STATUS, OPEN_STATUSES, EPSILON, isValidStage, nextStage,
   EXIT_STAGE, STOCK_STAGE, stageLabel, destinationsFor, canSendTo,
   countsDozens, balanceUnitFor, DOZEN_STAGES, stageRateUnit, metresPerDozen,
   PARTY_USE_STAGES, CHALLAN_TYPES, isValidPartyUse, isValidChallanType,
@@ -10,8 +10,16 @@ const {
   umKind,
   partyTag, rateTotal,
   statusSql, moneyError, qtyError, challanError,
-  revertReasonError, writeOffReasonError,
+  revertReasonError, writeOffReasonError, challanDiffError,
+  holderCodeSql, incomingLabelSql, lotIncomingLabelSql,
 } = require('../services/stitching.service');
+const { pickedPartyError } = require('../services/stageParty.service');
+
+// THE INCOMING NO's code, per half of LOTS_CTE (115 -- see holderCodeSql). `hp`
+// is the lot's Stage Party, `osp`/`ohp` the origin receipt's prefix and party.
+const RECEIPT_CODE_SQL = holderCodeSql('COALESCE(sp.stage, r.direct_stage)', 'sp.prefix', 'hp.inc_code');
+const ENTRY_CODE_SQL = holderCodeSql('e.stage', 'sp.prefix', 'hp.inc_code');
+const ORIGIN_CODE_SQL = holderCodeSql('COALESCE(osp.stage, orr.direct_stage)', 'osp.prefix', 'ohp.inc_code');
 
 // The dozen stages as a SQL list, built from the constant so the two can never
 // disagree about which lots count dozens.
@@ -22,6 +30,10 @@ const padOrderNo = (id) => String(id).padStart(3, '0');
 // Same cap and reasoning as INCOMING_NO_MAX in outboundPOs.controller.js: free
 // text, bounded only so a paste accident cannot land an essay in the column.
 const TEXT_MAX = 50;
+
+// The Incoming No is digits only -- same rule and reasoning as INCOMING_NO_RE
+// in outboundPOs.controller.js (the user, 2026-12-19), keep the two in step.
+const INCOMING_NO_RE = /^\d+$/;
 
 const PAGE_SIZES = [10, 25, 50, 100];
 
@@ -41,7 +53,7 @@ const SORT_COLUMNS = {
   id: 'id',
   party_name: 'party_name',
   item_name: 'item_name',
-  incoming_no: 'full_incoming_no',
+  incoming_no: 'incoming_label',
   received_qty: 'received_qty',
   balance: 'balance',
   status: 'status',
@@ -161,6 +173,8 @@ WITH lots AS (
     r.closed_at AS closed_at, r.closed_by AS closed_by, clb.name AS closed_by_name,
     -- An origin lot arrived on a PO, so it was never written off by us.
     NULL AS write_off_reason,
+    -- Nor sent on a challan, so nothing on it was ever rolled over (113).
+    NULL AS rollover_reason,
     r.id AS origin_receipt_id, NULL AS parent_src, NULL AS parent_id,
     COALESCE((SELECT SUM(CASE WHEN COALESCE(sp.stage, r.direct_stage) IN (${DOZEN_STAGES_SQL}) THEN c.sent_dozens ELSE c.sent_qty END)
                 FROM stitching_entries c
@@ -178,12 +192,20 @@ WITH lots AS (
     -- WHICH WAREHOUSE, at the Warehouse stage (096). Read off the prefix the lot
     -- is numbered under -- never stored on the lot -- so a rename shows on every
     -- lot at once. NULL at every other stage. Appended last in both halves.
-    sp.warehouse_id AS warehouse_id, w.name AS warehouse_name, w.code AS warehouse_code
+    sp.warehouse_id AS warehouse_id, w.name AS warehouse_name, w.code AS warehouse_code,
+    -- THE INCOMING NO (115), appended last in both halves: the code of whoever
+    -- holds the lot, and the OG -- the origin receipt's code and number, which
+    -- on an origin lot is the lot itself. LOT_SELECT turns them into the label.
+    ${RECEIPT_CODE_SQL} AS holder_code, ${RECEIPT_CODE_SQL} AS origin_code,
+    ${incomingLabelSql(RECEIPT_CODE_SQL, 'r.incoming_no')} AS origin_label
   FROM outbound_po_line_receipts r
   -- LEFT: a receipt booked straight into Third Party has no prefix -- nothing
   -- arrives there to number -- and holds its stage in direct_stage instead.
   LEFT JOIN stitching_prefixes sp ON sp.id = r.incoming_prefix_id
   LEFT JOIN warehouses w ON w.id = sp.warehouse_id
+  -- The Stage Party's Inc No code. Matched by name (unique, NOCASE) because a
+  -- lot keeps its party as text, the way the party tags already read it.
+  LEFT JOIN stitching_parties hp ON hp.name = r.stage_party_name COLLATE NOCASE
   JOIN outbound_po_lines l ON l.id = r.line_id AND l.deleted_at IS NULL
   -- ONLY WHAT GOES THROUGH STITCHING (the goes_to_stitching tick). Packaging,
   -- barcodes and corrugated boxes are received and done with -- they travel no
@@ -237,6 +259,9 @@ WITH lots AS (
     -- Present means this row is a write-off rather than a dispatch. One column,
     -- no flag, the way 071 tells a withdrawal from a plain delete.
     e.write_off_reason AS write_off_reason,
+    -- Present means this challan sent MORE than its lot held, accepted with
+    -- this reason (113). On every line of the challan, like its header.
+    e.rollover_reason AS rollover_reason,
     e.origin_receipt_id AS origin_receipt_id,
     CASE WHEN e.parent_receipt_id IS NOT NULL THEN 'receipt' ELSE 'entry' END AS parent_src,
     COALESCE(e.parent_receipt_id, e.parent_entry_id) AS parent_id,
@@ -251,7 +276,11 @@ WITH lots AS (
     -- Appended last, matching the receipt half: read off the chain's origin.
     COALESCE(orr.unit_metric, l.unit_metric) AS po_unit_metric,
     -- The warehouse, off this lot's own prefix -- the same three as the receipt half.
-    sp.warehouse_id AS warehouse_id, w.name AS warehouse_name, w.code AS warehouse_code
+    sp.warehouse_id AS warehouse_id, w.name AS warehouse_name, w.code AS warehouse_code,
+    -- The holder's code, and the OG read off the ORIGIN receipt -- not the
+    -- number carried onto this row -- so every lot in a chain points at one.
+    ${ENTRY_CODE_SQL} AS holder_code, ${ORIGIN_CODE_SQL} AS origin_code,
+    ${incomingLabelSql(ORIGIN_CODE_SQL, 'orr.incoming_no')} AS origin_label
   FROM stitching_entries e
   JOIN outbound_po_line_receipts orr ON orr.id = e.origin_receipt_id
   JOIN outbound_po_lines l ON l.id = orr.line_id
@@ -259,6 +288,10 @@ WITH lots AS (
   JOIN outbound_vendors v ON v.id = p.vendor_id
   LEFT JOIN stitching_prefixes sp ON sp.id = e.incoming_prefix_id
   LEFT JOIN warehouses w ON w.id = sp.warehouse_id
+  LEFT JOIN stitching_parties hp ON hp.name = e.stage_party_name COLLATE NOCASE
+  -- The origin receipt's own stage and party, for the OG's code.
+  LEFT JOIN stitching_prefixes osp ON osp.id = orr.incoming_prefix_id
+  LEFT JOIN stitching_parties ohp ON ohp.name = orr.stage_party_name COLLATE NOCASE
   LEFT JOIN outbound_po_line_receipts pr ON pr.id = e.parent_receipt_id
   LEFT JOIN stitching_entries pe ON pe.id = e.parent_entry_id
   LEFT JOIN stitching_prefixes psp ON psp.id = pr.incoming_prefix_id
@@ -278,12 +311,20 @@ const LOT_SELECT = `
          -- write-off form hands this figure to the browser as the input's max,
          -- which then refused the very 0.01 the page displayed as available.
          -- Status is computed from qty_basis and forwarded, not from this.
-         ROUND(qty_basis - forwarded, 2) AS balance,
+         -- Never below 0: a challan that ROLLED OVER (113) sent more than the
+         -- lot held, which leaves nothing, not a negative -- balanceOf's twin.
+         MAX(ROUND(qty_basis - forwarded, 2), 0) AS balance,
          -- What was sent but never arrived. NULL on an origin lot, which nobody
          -- sent, which is why it renders blank rather than as a zero.
          sent_qty - received_qty AS short,
          ${statusSql('stage', 'qty_basis', 'forwarded', 'closed_at')} AS status,
-         COALESCE(incoming_prefix, '') || COALESCE(incoming_no, '') AS full_incoming_no
+         -- The Incoming No the page shows (115): SVS-26, VM / SVS-26, PNL-387.
+         ${lotIncomingLabelSql({
+           src: 'src', stage: 'stage', holderCode: 'holder_code', originCode: 'origin_code', originLabel: 'origin_label',
+         })} AS incoming_label,
+         -- Bills attached to the lot (110): the paperclip's count.
+         (SELECT COUNT(*) FROM outbound_bill_files bf
+           WHERE bf.src = lots.src AND bf.ref_id = lots.id AND bf.deleted_at IS NULL) AS bill_file_count
   FROM lots`;
 
 // Shared by list() and stageCounts() so the two can never disagree about what a
@@ -335,11 +376,11 @@ function buildWhere(query, { excludeStage = false, excludeStatus = false } = {})
     where.push('item_name = ?');
     args.push(query.item_name);
   }
-  // Matched against prefix+number so searching the number the way it is printed
-  // still finds it, even though the two halves are stored apart.
+  // Matched against the label as printed (VM / SVS-26) and against the OG
+  // (SVS-26), so one search for the original number finds the whole chain.
   if (query.incoming_no) {
-    where.push('full_incoming_no LIKE ?');
-    args.push(`%${query.incoming_no}%`);
+    where.push('(incoming_label LIKE ? OR origin_label LIKE ?)');
+    args.push(`%${query.incoming_no}%`, `%${query.incoming_no}%`);
   }
   // A lot's own challan is the one it arrived under, which is only visible from
   // the tab its PARENT is on -- so searching from either side has to work. Hence
@@ -656,6 +697,50 @@ async function stageCounts(req, res, next) {
     }
     res.json({ counts, warehouses });
   } catch (err) { next(err); }
+}
+
+// WORK IN PROGRESS for the Stock Status page's In Transit tab (114, client
+// 2026-12-20): what is still at Processing, Stitching or Packing with a balance
+// to send on -- Pending or Partial lots -- per article, stage and the party
+// holding it. A warehouse lot is stock (and stickered at the Barcode Station),
+// and a Third Party lot is sold, so neither is in transit. Reuses
+// LOTS_CTE/LOT_SELECT untouched, like stageCounts, so the figures can never
+// disagree with the Stitching page. Balance is in the stage's unit: metres at
+// Processing, dozens after (balanceUnitFor).
+const IN_TRANSIT_STAGES = STAGES.filter(s => s !== STOCK_STAGE && s !== EXIT_STAGE);
+const IN_TRANSIT_STATUSES = [STATUS.PENDING, STATUS.PARTIAL];
+
+async function openLotsSummary() {
+  const stagePh = IN_TRANSIT_STAGES.map(() => '?').join(',');
+  const statusPh = IN_TRANSIT_STATUSES.map(() => '?').join(',');
+  const { rows } = await db.execute({
+    sql: `${LOTS_CTE}
+          SELECT category, item_name, variant, stage, stage_party_name,
+                 ROUND(SUM(balance), 2) AS balance, COUNT(*) AS lots, MIN(created_at) AS oldest
+          FROM (${LOT_SELECT} WHERE write_off_reason IS NULL)
+          WHERE status IN (${statusPh}) AND stage IN (${stagePh})
+          GROUP BY category, item_name, COALESCE(variant, ''), stage, COALESCE(stage_party_name, '')
+          ORDER BY item_name COLLATE NOCASE, variant COLLATE NOCASE, stage, stage_party_name COLLATE NOCASE`,
+    args: [...IN_TRANSIT_STATUSES, ...IN_TRANSIT_STAGES],
+  });
+  // Chain order, so Processing reads before Stitching before Packing.
+  const rank = (stage) => IN_TRANSIT_STAGES.indexOf(stage);
+  return rows
+    .map(r => ({
+      category: r.category,
+      item_name: r.item_name,
+      variant: r.variant || null,
+      stage: r.stage,
+      stage_party_name: r.stage_party_name || null,
+      balance: Number(r.balance) || 0,
+      balance_unit: balanceUnitFor(r.stage),
+      lots: Number(r.lots) || 0,
+      oldest: r.oldest,
+    }))
+    .sort((a, b) => String(a.item_name).localeCompare(String(b.item_name), undefined, { sensitivity: 'base' })
+      || String(a.variant || '').localeCompare(String(b.variant || ''), undefined, { sensitivity: 'base' })
+      || rank(a.stage) - rank(b.stage)
+      || String(a.stage_party_name || '').localeCompare(String(b.stage_party_name || ''), undefined, { sensitivity: 'base' }));
 }
 
 // GET /api/stitching/parties?use=Stitching — the party dropdown for a lot's
@@ -999,6 +1084,10 @@ async function validateEntryFields(body, {
     const s = String(body.incoming_no).trim();
     if (!s) return 'Incoming No cannot be blank';
     if (s.length > TEXT_MAX) return `Incoming No must be ${TEXT_MAX} characters or less`;
+    // On an edit only: on CREATE the number is carried from the parent and
+    // anything sent is overwritten (below), so a lot out of an older,
+    // non-numeric receipt can still move on down the chain.
+    if (!requireAll && !INCOMING_NO_RE.test(s)) return 'Incoming No must be a number (digits only)';
   }
 
   // On CREATE the incoming number is derived, never supplied -- the prefix
@@ -1217,14 +1306,25 @@ async function create(req, res, next) {
       });
     }
 
-    // Every row draws on the same parent, so it is their SUM that must fit.
+    // Every row draws on the same parent, so it is their SUM that must fit --
+    // unless the excess is ROLLED OVER (113): accepted, with a reason.
     const totalSent = round2(rows.reduce((s, r) => s + Number(parentDozen ? r.sentDozens : r.sentQty), 0));
     const unit = parentDozen ? ' dozen' : 'm';
-    if (totalSent - Number(parent.balance) > EPSILON) {
+    const diffAction = trimOrNull(req.body?.qty_diff_action);
+    if (totalSent - Number(parent.balance) > EPSILON && diffAction !== 'rollover') {
       return res.status(400).json({
         message: `Cannot send ${totalSent}${unit} — only ${parent.balance}${unit} is left on this lot`,
       });
     }
+    // WRITE OFF or ROLLOVER (113): what this challan sends against what is
+    // left on the lot. Exactly one box fits the difference, and it needs a
+    // reason. Decided here, once -- an edit never re-opens it.
+    const diff = round2(totalSent - Number(parent.balance));
+    const diffError = challanDiffError(diffAction, diff, req.body?.qty_diff_reason);
+    if (diffError) return res.status(400).json({ message: diffError });
+    const diffReason = diffAction ? String(req.body.qty_diff_reason).trim() : null;
+    const rolloverReason = diffAction === 'rollover' ? diffReason : null;
+    const writtenOff = diffAction === 'write_off' ? round2(-diff) : null;
 
     const originReceiptId = parentSrc === 'receipt' ? parent.id : parent.origin_receipt_id;
     const partyName = trimOrNull(req.body.party_name);
@@ -1279,8 +1379,8 @@ async function create(req, res, next) {
                    incoming_prefix_id, incoming_no,
                    sent_qty, received_qty, sent_dozens, received_dozens,
                    fresh_dozens, second_dozens, third_dozens,
-                   process_rate, rate_unit, checked_by, created_by, updated_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   process_rate, rate_unit, checked_by, rollover_reason, created_by, updated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 RETURNING id`,
           args: [
             targetStage, originReceiptId,
@@ -1290,7 +1390,7 @@ async function create(req, res, next) {
             numbering.prefixId, numbering.incomingNo,
             r.sentQty, r.receivedQty, r.sentDozens, r.receivedDozens,
             r.cols.fresh_dozens, r.cols.second_dozens, r.cols.third_dozens,
-            processRate, rateUnit, checkedBy,
+            processRate, rateUnit, checkedBy, rolloverReason,
             req.user.id, req.user.id,
           ],
         });
@@ -1309,15 +1409,26 @@ async function create(req, res, next) {
           description: `Challan ${challanNo}${rows.length > 1 ? ` line ${i + 1}` : ''} (${what}): `
             + `sent ${sentText} from ${parent.stage} to ${targetLabel} for ${describeLot(parent)} by ${partyName}`
             + (parentDozen ? '' : `, ${r.receivedQty}m back as ${r.receivedDozens} dozen`)
-            + (short > EPSILON ? ` with ${short}m short` : ''),
+            + (short > EPSILON ? ` with ${short}m short` : '')
+            + (rolloverReason ? `, rolled over ${diff}${unit} more than the lot held — ${rolloverReason}` : ''),
           entityType: 'stitching_entry',
           entityId: inserted[0].id,
           entityRef: challanNo,
         });
       }
+      // The rest of the lot, written off in the same save -- the very row the
+      // lot's own Write off makes, so it reads and withdraws the same way.
+      if (writtenOff != null) {
+        await insertWriteOff(tx, {
+          parentSrc, parent, qty: writtenOff, reason: diffReason, userId: req.user.id, challanNo,
+        });
+      }
       await applyStageSync(tx, syncPlan, req.user.id);
       await tx.commit();
-      res.status(201).json({ id: ids[0], ids, stage: targetStage, warehouse_id: warehouse?.id ?? null });
+      res.status(201).json({
+        id: ids[0], ids, stage: targetStage, warehouse_id: warehouse?.id ?? null,
+        written_off: writtenOff, rolled_over: rolloverReason ? diff : null,
+      });
     } catch (e) { await tx.rollback(); throw e; }
   } catch (err) { next(err); }
 }
@@ -1499,10 +1610,28 @@ async function setStage(req, res, next) {
     if (!has('stage_party_name') && !has('stage_rate')) {
       return res.status(400).json({ message: 'Send stage_party_name or stage_rate' });
     }
+    let partyName = has('stage_party_name') ? req.body.stage_party_name : undefined;
     if (has('stage_party_name')) {
       const p = trimOrNull(req.body.stage_party_name);
       if (p && p.length > TEXT_MAX) {
         return res.status(400).json({ message: `Stage Party must be ${TEXT_MAX} characters or less` });
+      }
+      // An ORIGIN lot at Processing, Stitching or Packing: its Incoming No is a
+      // number in this party's book -- the OG every later lot points at (115) --
+      // so a party set on it here must be on the master with an Inc No code, the
+      // receipt form's own rule. Restating the party it has is not checked, and
+      // active / tagged are left to the dropdown, as they always were here.
+      //
+      // Deliberately NOT applied to a challan's sender, which the sender model
+      // also writes onto the lot: the challan form pre-fills it with the lot's
+      // party, and a sender changed there is a correction of who held the goods
+      // -- refusing it would block the hand-over itself. A lot whose party has no
+      // code shows the stage prefix instead (holderCodeSql).
+      const changed = String(p ?? '').toLowerCase() !== String(lot.stage_party_name ?? '').toLowerCase();
+      if (changed && lot.src === 'receipt' && isRateStage(lot.stage)) {
+        const [canonical, err] = await pickedPartyError(p, lot.stage, { strict: false });
+        if (err) return res.status(400).json({ message: err });
+        partyName = canonical;
       }
     }
     if (has('stage_rate')) {
@@ -1516,7 +1645,7 @@ async function setStage(req, res, next) {
     }
 
     const plan = await planStageSync(lot, {
-      party: has('stage_party_name') ? req.body.stage_party_name : undefined,
+      party: partyName,
       rate: has('stage_rate') ? req.body.stage_rate : undefined,
     });
     if (plan.error) return res.status(400).json({ message: plan.error });
@@ -1543,6 +1672,46 @@ async function setStage(req, res, next) {
 // this cheap -- the parent's balance falls through the same `forwarded` sum that
 // challans use. Which column depends on the parent's unit: sent_qty (metres) out
 // of a Processing lot, sent_dozens out of one that counts dozens.
+// One write-off row against a lot, inside the caller's transaction: the lot's
+// own Write off, and a challan that writes off what it leaves behind (113).
+// One copy, so the two cannot drift into different rows. Returns the new id.
+async function insertWriteOff(tx, { parentSrc, parent, qty, reason, userId, challanNo = null }) {
+  const parentDozen = countsDozens(parent.stage);
+  const unit = parentDozen ? ' dozen' : 'm';
+  const originReceiptId = parentSrc === 'receipt' ? parent.id : parent.origin_receipt_id;
+  const { rows: inserted } = await tx.execute({
+    // Stage is the parent's: the material never moved. party_name likewise --
+    // the column is NOT NULL, and where it was when it was lost is the truest
+    // thing there is to record.
+    sql: `INSERT INTO stitching_entries
+            (stage, origin_receipt_id, parent_receipt_id, parent_entry_id, party_name,
+             sent_qty, received_qty, sent_dozens, received_dozens, write_off_reason,
+             created_by, updated_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+    args: [
+      parent.stage, originReceiptId,
+      parentSrc === 'receipt' ? parent.id : null,
+      parentSrc === 'entry' ? parent.id : null,
+      parent.party_name,
+      parentDozen ? null : qty, parentDozen ? null : 0,
+      parentDozen ? qty : null, parentDozen ? 0 : null,
+      reason,
+      userId, userId,
+    ],
+  });
+  await logAction({
+    client: tx,
+    userId,
+    actionType: 'STITCHING_WRITE_OFF',
+    description: `Wrote off ${qty}${unit} at ${stageLabel(parent.stage, parent.warehouse_name)} for ${describeLot(parent)}`
+      + (challanNo ? ` with challan ${challanNo}` : '') + ` — ${reason}`,
+    entityType: 'stitching_entry',
+    entityId: inserted[0].id,
+    entityRef: parent.incoming_no,
+  });
+  return inserted[0].id;
+}
+
 async function writeOff(req, res, next) {
   try {
     const parentSrc = req.body?.parent_src;
@@ -1572,41 +1741,11 @@ async function writeOff(req, res, next) {
       });
     }
 
-    const originReceiptId = parentSrc === 'receipt' ? parent.id : parent.origin_receipt_id;
-
     const tx = await db.transaction('write');
     try {
-      const { rows: inserted } = await tx.execute({
-        // Stage is the parent's: the material never moved. party_name likewise --
-        // the column is NOT NULL, and where it was when it was lost is the truest
-        // thing there is to record.
-        sql: `INSERT INTO stitching_entries
-                (stage, origin_receipt_id, parent_receipt_id, parent_entry_id, party_name,
-                 sent_qty, received_qty, sent_dozens, received_dozens, write_off_reason,
-                 created_by, updated_by)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-        args: [
-          parent.stage, originReceiptId,
-          parentSrc === 'receipt' ? parent.id : null,
-          parentSrc === 'entry' ? parent.id : null,
-          parent.party_name,
-          parentDozen ? null : qty, parentDozen ? null : 0,
-          parentDozen ? qty : null, parentDozen ? 0 : null,
-          reason,
-          req.user.id, req.user.id,
-        ],
-      });
-      await logAction({
-        client: tx,
-        userId: req.user.id,
-        actionType: 'STITCHING_WRITE_OFF',
-        description: `Wrote off ${qty}${unit} at ${stageLabel(parent.stage, parent.warehouse_name)} for ${describeLot(parent)} — ${reason}`,
-        entityType: 'stitching_entry',
-        entityId: inserted[0].id,
-        entityRef: parent.incoming_no,
-      });
+      const id = await insertWriteOff(tx, { parentSrc, parent, qty, reason, userId: req.user.id });
       await tx.commit();
-      res.status(201).json({ id: inserted[0].id, written_off: qty });
+      res.status(201).json({ id, written_off: qty });
     } catch (e) { await tx.rollback(); throw e; }
   } catch (err) { next(err); }
 }
@@ -2136,7 +2275,7 @@ async function journey(req, res, next) {
                    e.sent_dozens, e.received_dozens, e.challan_no, e.challan_line_no, e.challan_type,
                    e.fresh_dozens, e.second_dozens, e.third_dozens,
                    e.deleted_at,
-                   e.revert_reason, e.write_off_reason, e.created_at,
+                   e.revert_reason, e.write_off_reason, e.rollover_reason, e.created_at,
                    e.parent_receipt_id, e.parent_entry_id, du.name AS deleted_by_name,
                    w.name AS warehouse_name
             FROM stitching_entries e
@@ -2183,6 +2322,7 @@ async function journey(req, res, next) {
         // so the timeline can name it for what it was.
         write_off_reason: r.write_off_reason,
         is_write_off: r.write_off_reason != null,
+        rollover_reason: r.rollover_reason,
       })),
     ];
 
@@ -2249,7 +2389,8 @@ async function journey(req, res, next) {
         // metres -- wrong for anything bought by the piece.
         unit_metric: anchor.unit_metric,
         po_order_no: anchor.po_order_no,
-        origin_incoming_no: root ? `${root.incoming_prefix || ''}${root.incoming_no || ''}` : null,
+        // The OG every node points at (115): the origin receipt's own label.
+        origin_incoming_no: root ? (root.incoming_label ?? null) : (anchor.origin_label ?? null),
         // The PO quantity, in metres -- the one metre figure every chain starts from.
         origin_qty: root ? Number(root.received_qty) : null,
         origin_rate: root ? Number(root.po_rate) : null,
@@ -2269,7 +2410,7 @@ async function journey(req, res, next) {
 }
 
 module.exports = {
-  list, listParties, stageCounts, journey,
+  list, listParties, stageCounts, journey, openLotsSummary, IN_TRANSIT_STAGES,
   create, writeOff, update, remove, restore, removeChallan, close, reopen, setStage,
   NONE_SELECTED,
 };

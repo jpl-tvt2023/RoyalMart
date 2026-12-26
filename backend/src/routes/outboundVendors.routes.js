@@ -1,11 +1,11 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
-const { allowRoles, ALL_ROLES } = require('../middleware/rbac');
+const { requirePage, signedIn } = require('../middleware/rbac');
 const outboundVendors = require('../controllers/outboundVendors.controller');
 
-const canView  = allowRoles(...ALL_ROLES);
+const canView  = signedIn; // a lookup: Outbound POs read the vendor list
 // Master data is editable by any logged-in user; every change is audited.
-const canAdmin = allowRoles(...ALL_ROLES);
+const canAdmin = requirePage('outbound_vendors', 'edit');
 
 router.get('/',        auth, canView,  outboundVendors.list);
 router.post('/',       auth, canAdmin, outboundVendors.create);

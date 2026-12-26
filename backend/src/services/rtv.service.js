@@ -34,6 +34,9 @@ const CN_RULES_ENFORCED = false;
 // opened before this rule for smaller shortfalls are kept, not deleted -- they
 // just no longer qualify, so they are hidden and closed to edits, and come back
 // with their number and details if the qty is raised to this again.
+// (2026-12-27) This replaces B147's Short Qty view filter (All / >= 30): with
+// the rule in force every row on the page is 30+ or Returned to Vendor, so the
+// filter had nothing left to do and was removed. Twin in frontend/src/utils/rtv.js.
 const RTV_MIN_DISCREPANCY_QTY = 30;
 
 // A PO is on the RTV page while it is not Deleted and the GRN page says the

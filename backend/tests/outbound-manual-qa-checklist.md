@@ -326,6 +326,61 @@ still say "Panchal" — it is now the warehouse's name, not the stage's.
 - [ ] Stitching Prefixes: changing the warehouse of a prefix that has lots is
       refused; a Warehouse prefix cannot be saved without a warehouse.
 
+## Receipts in the unit the goods arrive in (migration 112)
+
+Socks are ordered in doz but delivered and billed in pcs. Fabric is ordered in
+Taga but billed in mtr. An article's **Receive in** unit (Outbound Product List)
+is offered on the receipt, and the line keeps counting in its own unit.
+
+**Purchase Config → Outbound Product List**
+- [ ] A **Receive in** column shows **pcs** on Raw Material / Socks (doz) and
+      **mtr** on Handkerchief - Bundle Fabric (Taga). The rest are "—".
+- [ ] Edit a row: setting Receive in to its own Unit Metric (any casing) is
+      refused inline. Clearing it saves, and the History drawer shows the change.
+
+**Socks (doz line, e.g. PO 189 line 1, 300 doz)**
+- [ ] Add Receipt: UM is a dropdown, **pcs** pre-selected, `doz (as ordered)` the
+      other option. The Received Qty hint reads "In pcs".
+- [ ] Type 3600: **Counts against the order** reads **300 doz**, and Qty
+      difference is 0. Save, and the receipts table shows 3,600 with
+      "= 300 doz" under it, UM pcs. The line's Received is 300 and it closes.
+- [ ] 3000 pcs reads −50 doz, offers Write off, and writing it off adds 50 to
+      the line's Short.
+- [ ] Switch UM to doz: the extra box disappears and Received Qty counts doz.
+- [ ] Edit a pcs receipt and change it to doz (and back): the line's Received follows.
+
+**Fabric (Taga line)**
+- [ ] Add Receipt: UM **mtr** pre-selected. Qty in metres reads the same as
+      Received Qty, and a required **Qty in Taga** box appears.
+- [ ] Saving without Qty in Taga says "Qty in Taga is required". With 3075 mtr
+      + 36 Taga, the line's Received is 36 and the Processing lot shows 3,075 m.
+- [ ] Switch UM to Taga: the form is today's (Received Qty in Taga + typed metres).
+
+**Unchanged**
+- [ ] A line whose article has no Receive in (e.g. Handkerchief doz) still shows
+      UM greyed out. Challans look exactly as before.
+
+## Write off and Rollover on a challan (migration 113)
+
+Add Challan now has a **Qty difference** panel, like a PO receipt, measured
+against what is left on the lot.
+
+- [ ] A Packing lot holding 100 dz: send 98. The panel reads −2 dz, and only
+      **Write off** is enabled. Tick it, give the reason "shortage", and Send.
+      The toast says "2 dozen written off". The lot reads **Forwarded** with 0
+      left, and a "Written off 2 — shortage" row sits under it, withdrawable on
+      its own.
+- [ ] The same, unticked: the lot keeps 2 dz (Partial), as before.
+- [ ] A Stitching lot of 40 dz: send 42 to Packing. Without a tick, it is refused
+      ("only 40 dozen is left"). Tick **Rollover**: it needs a reason, then
+      saves. The lot shows **0** left (not −2), and the challan row reads
+      "Rolled over — <reason>".
+- [ ] Out of Processing in metres: send 980 m from a 1,000 m lot with Write off,
+      which writes off 20 m.
+- [ ] Edit Challan Line on the rolled-over challan: there is no panel, just a
+      read-only "Rolled over when this challan was entered". Lowering the
+      quantity saves, and raising it past what it sent is refused.
+
 ## Copy issues (not functional bugs — flag, don't spend test time here)
 
 - [ ] `frontend/src/utils/roles.js`: the "Purchase Orders" nav item

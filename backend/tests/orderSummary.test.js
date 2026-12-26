@@ -10,9 +10,9 @@ const A = (r) => r.set('Authorization', `Bearer ${token}`);
 const patchSummary = (poId, body) => A(request(app).patch(`/api/order-summary/${poId}`)).send(body);
 
 // A marketplace PO nobody has dispatched yet -- still Open.
-async function openPo(vendor) {
+async function openPo(vendor, extra = {}) {
   const created = await A(request(app).post('/api/marketplace-pos')).send({
-    vendor, vendor_po_id: `APPT-${uid()}`, po_date: '2026-10-20', city: 'Delhi',
+    vendor, vendor_po_id: `APPT-${uid()}`, po_date: '2026-10-20', city: 'Delhi', ...extra,
     lines: [{ line_no: 1, item_code: 'ITEM-1', qty: 4 }],
   });
   expect(created.status).toBe(201);
@@ -25,7 +25,7 @@ const appointmentOf = async (poId) => (await db.execute({
 })).rows[0];
 
 beforeAll(async () => {
-  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
+  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin24' });
   token = login.body.accessToken;
   for (const v of ['Zepto', 'Blinkit', 'Now']) {
     await db.execute({ sql: 'INSERT OR IGNORE INTO vendors (name, is_active, has_parser) VALUES (?, 1, 1)', args: [v] });
@@ -137,5 +137,68 @@ describe('Office POC assigned date', () => {
     expect((await patchSummary(poId, { office_poc: pocA })).status).toBe(200);
     expect((await patchSummary(poId, { office_poc: null })).status).toBe(200);
     expect(await assignedOn(poId)).toBeNull();
+  });
+});
+
+// The GRN page's expiry card counts POs, across all active vendors, whose
+// expiry date falls in [today, today+7] and whose GRN is still open: not
+// Returned to Vendor, not GRN Received. PO status does not matter. Pickup-date
+// vendors (Amazon, Flipkart) are left out. A far-future window keeps other
+// tests' POs out of the counts.
+describe('GRN expiry card', () => {
+  const FROM = '2031-03-01';
+  const TO = '2031-03-08';
+  const expiryCount = async () => {
+    const res = await A(request(app).get('/api/order-summary/grn-expiry-count')).query({ from: FROM, to: TO });
+    expect(res.status).toBe(200);
+    return res.body.count;
+  };
+  const setPo = (poId, fields) => {
+    const keys = Object.keys(fields);
+    return db.execute({
+      sql: `UPDATE marketplace_pos SET ${keys.map(k => `${k} = ?`).join(', ')} WHERE po_id = ?`,
+      args: [...keys.map(k => fields[k]), poId],
+    });
+  };
+  const counted = [];
+  const notCounted = [];
+
+  beforeAll(async () => {
+    for (const v of ['Amazon']) {
+      await db.execute({ sql: 'INSERT OR IGNORE INTO vendors (name, is_active, has_parser) VALUES (?, 1, 1)', args: [v] });
+    }
+    const po = async (vendor, fields, extra) => { const id = await openPo(vendor, extra); await setPo(id, fields); return id; };
+
+    // Counted: first and last day of the window; undispatched (Yet to
+    // Dispatch); dispatched and pending; delivered, GRN pending.
+    counted.push(await po('Zepto',   { po_expiry_date: FROM }));
+    counted.push(await po('Blinkit', { po_expiry_date: TO, status: 'Closed' }));
+    counted.push(await po('Now',     { po_expiry_date: '2031-03-04', status: 'Closed', grn_status: 'Delivered - GRN Pending' }));
+
+    // Not counted: outside the window, closed GRN statuses, deleted, Amazon.
+    notCounted.push(await po('Zepto',   { po_expiry_date: '2031-02-28' }));
+    notCounted.push(await po('Zepto',   { po_expiry_date: '2031-03-09' }));
+    notCounted.push(await po('Blinkit', { po_expiry_date: '2031-03-03', status: 'Closed', grn_status: 'Returned to Vendor' }));
+    notCounted.push(await po('Blinkit', { po_expiry_date: '2031-03-03', status: 'Closed', grn_status: 'Delivered - GRN Received' }));
+    notCounted.push(await po('Now',     { po_expiry_date: '2031-03-03', status: 'Deleted' }));
+    notCounted.push(await po('Amazon',  { po_expiry_date: '2031-03-03', pickup_date: '2031-03-03' }, { pickup_date: '2031-03-03' }));
+  });
+
+  test('counts only open GRNs expiring in the window', async () => {
+    expect(await expiryCount()).toBe(counted.length);
+  });
+
+  test('the All tab, filtered the way the card filters it, lists the same POs', async () => {
+    const res = await A(request(app).get('/api/order-summary')).query({
+      vendor: 'All', expiry_from: FROM, expiry_to: TO, page_size: 'all',
+      grn_status: 'Yet to Dispatch,Pending,Out For Delivery,Delivered - GRN Pending',
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.rows.map(r => r.po_id).sort()).toEqual([...counted].sort());
+  });
+
+  test('from and to are required', async () => {
+    const res = await A(request(app).get('/api/order-summary/grn-expiry-count')).query({ from: FROM });
+    expect(res.status).toBe(400);
   });
 });

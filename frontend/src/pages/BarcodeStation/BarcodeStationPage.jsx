@@ -13,7 +13,7 @@ import KeysModal from './KeysModal';
 import PrintLabelsModal from './PrintLabelsModal';
 import PrintPortal from './PrintPortal';
 import StockCountPanel from './StockCountPanel';
-import { fieldsOf, inputCls, openPrintSheet } from './stationHelpers';
+import { fieldsOf, inputCls, openPrintSheet, printedText } from './stationHelpers';
 import {
   getStationToken, getOperator, setOperator, onStationSignedOut, endStationSession,
   getStationOptions, listLabelBatches, createLabelBatch, deleteLabelBatch, generateLabelBatch, findLabelKey,
@@ -22,7 +22,8 @@ import { listLabelBatchesAdmin } from '../../api/labelBatches.api';
 import { useAuth } from '../../context/AuthContext';
 import { useRBAC } from '../../hooks/useRBAC';
 import {
-  batchFieldsError, operatorError, keyError, normOperator, articleLabel, packSizeLabel, keyCountLabel, printCountLabel,
+  ALREADY_PRINTED, batchFieldsError, operatorError, keyError, normOperator, articleLabel, packSizeLabel, keyCountLabel,
+  printCountLabel, isPrinted, scannedCountLabel,
 } from '../../utils/barcodeStation';
 import { formatDateTime } from '../../utils/formatters';
 import { sortByText } from '../../utils/sort';
@@ -33,9 +34,11 @@ import { sortByText } from '../../utils/sort';
 // Generate gives every sticker its own random 8-digit key and the batch is
 // FINAL -- never edited or deleted again.
 //
-// ONLY ADMINS SEE KEYS (client's rule). Everyone else gets "N keys · printed
-// N×" and a Print button that sends the stickers to the printer off-screen
-// (PrintPortal) -- no keys, no preview. When this browser is also logged into
+// ONLY ADMINS SEE KEYS (client's rule). Everyone else gets "N keys · M scanned
+// · printed" and a Print button that sends the stickers to the printer
+// off-screen (PrintPortal) -- no keys, no preview. A batch prints ONCE, whole,
+// for everyone (client, 2026-12-16): after that Print stays on the row,
+// disabled, with ALREADY_PRINTED under it. When this browser is also logged into
 // the portal as Admin/Owner (useRBAC), the same page shows the keys, the key
 // list and a print preview, all fetched from the Admin API -- which checks the
 // role server-side, so editing localStorage reveals nothing. Admins only use
@@ -451,25 +454,39 @@ function Station({ operator, isAdmin, adminName, onOperatorChange, onLock }) {
                             <button type="button" onClick={() => setViewing({ batch: b })} className="inline-flex items-center gap-1 text-xs font-medium text-[#003049] hover:underline">
                               <Eye size={13} /> View
                             </button>
-                            <button type="button" onClick={() => openPrintSheet(b.id)} className="inline-flex items-center gap-1 text-xs font-medium text-[#c1121f] hover:underline" title="Preview and print (Admin)">
+                            <button
+                              type="button"
+                              onClick={() => openPrintSheet(b.id)}
+                              disabled={isPrinted(b)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#c1121f] hover:underline disabled:text-gray-400 disabled:no-underline disabled:cursor-not-allowed"
+                              title={isPrinted(b) ? ALREADY_PRINTED : 'Preview and print (Admin)'}
+                            >
                               <Printer size={13} /> Print
                             </button>
                           </div>
                           <p className="font-mono text-xs text-gray-500 mt-0.5">
                             {(b.key_preview || []).join(', ')}{b.key_count > (b.key_preview || []).length ? ', …' : ''}
                           </p>
-                          <p className="text-xs text-gray-400">{printCountLabel(b.print_count)}</p>
+                          <p className="text-xs text-gray-400">
+                            {scannedCountLabel(b.scanned_count)} · {printCountLabel(b.print_count)}
+                          </p>
+                          <PrintedNote batch={b} />
                         </div>
                       )}
                       {b.is_generated && !isAdmin && (
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-[200px]">
-                          <span className="text-[#003049]">
-                            <span className="font-semibold">{keyCountLabel(b.key_count)}</span>
-                            <span className="text-xs text-gray-500"> · {printCountLabel(b.print_count)}</span>
-                          </span>
-                          <Button size="sm" variant="secondary" onClick={() => setPrinting(b)}>
-                            <Printer size={14} /> Print
-                          </Button>
+                        <div className="min-w-[200px]">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span className="text-[#003049]">
+                              <span className="font-semibold">{keyCountLabel(b.key_count)}</span>
+                              <span className="text-xs text-gray-500">
+                                {' · '}{scannedCountLabel(b.scanned_count)} · {printCountLabel(b.print_count)}
+                              </span>
+                            </span>
+                            <Button size="sm" variant="secondary" onClick={() => setPrinting(b)} disabled={isPrinted(b)}>
+                              <Printer size={14} /> Print
+                            </Button>
+                          </div>
+                          <PrintedNote batch={b} />
                         </div>
                       )}
                       {!b.is_generated && (
@@ -533,6 +550,7 @@ function Station({ operator, isAdmin, adminName, onOperatorChange, onLock }) {
           label={options?.label}
           onClose={() => setPrinting(null)}
           onJob={startPrint}
+          onStale={() => load()}
         />
       )}
       <PrintPortal job={printJob} onDone={printDone} />
@@ -565,6 +583,17 @@ function Station({ operator, isAdmin, adminName, onOperatorChange, onLock }) {
         message={confirmDelete ? `Delete draft batch #${confirmDelete.id} (${confirmDelete.vendor_name}, ${confirmDelete.label_count} labels)? It has no keys yet.` : ''}
       />
     </div>
+  );
+}
+
+// Under a printed batch's disabled Print: why, and when. A batch prints once
+// (client, 2026-12-16) -- a failed print means a new entry with new keys.
+function PrintedNote({ batch }) {
+  if (!isPrinted(batch)) return null;
+  return (
+    <p className="text-xs text-gray-500 mt-0.5">
+      {printedText(batch)}
+    </p>
   );
 }
 

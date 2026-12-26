@@ -1,18 +1,22 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
-const { allowRoles, ALL_ROLES } = require('../middleware/rbac');
+const { requirePage, signedIn } = require('../middleware/rbac');
 const c = require('../controllers/orderSummary.controller');
 
-const canView  = allowRoles(...ALL_ROLES);
-const canWrite = allowRoles(...ALL_ROLES);
+// Three pages read and write marketplace_pos through this API: Order Summary,
+// Builty and GRN (111). A PATCH is checked again field by field in the
+// controller (orderSummary.controller.js#fieldsError): Builty may write only
+// its fields, GRN only its own, Order Summary every one.
+const SHEETS = ['order_summary', 'builty', 'grn'];
 
-router.get('/',                   auth, canView,  c.list);
-router.get('/counts-by-vendor',   auth, canView,  c.countsByVendor);
-router.get('/counts-by-poc',      auth, canView,  c.countsByPoc);
-router.get('/grn-appointments',   auth, canView,  c.grnAppointments);
-router.get('/grn-appointment-counts', auth, canView, c.grnAppointmentCounts);
-router.get('/poc-users',          auth, canView,  c.pocUsers);
-router.patch('/bulk',             auth, canWrite, c.bulkUpdate);
-router.patch('/:poId',            auth, canWrite, c.updateOne);
+router.get('/',                   auth, requirePage(SHEETS, 'view'),  c.list);
+router.get('/counts-by-vendor',   auth, requirePage(SHEETS, 'view'),  c.countsByVendor);
+router.get('/counts-by-poc',      auth, requirePage('order_summary', 'view'), c.countsByPoc);
+router.get('/grn-appointments',   auth, requirePage('grn', 'view'),   c.grnAppointments);
+router.get('/grn-appointment-counts', auth, requirePage('grn', 'view'), c.grnAppointmentCounts);
+router.get('/grn-expiry-count',   auth, requirePage('grn', 'view'),   c.grnExpiryCount);
+router.get('/poc-users',          auth, signedIn,  c.pocUsers);      // a picker
+router.patch('/bulk',             auth, requirePage('order_summary', 'edit'), c.bulkUpdate);
+router.patch('/:poId',            auth, requirePage(SHEETS, 'edit'),  c.updateOne);
 
 module.exports = router;

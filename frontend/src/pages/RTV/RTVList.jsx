@@ -12,6 +12,7 @@ import Pagination, { loadPersistedPageSize, persistPageSize } from '../../compon
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import { listRtv, getRtvCountsByVendor, updateRtv } from '../../api/rtv.api';
 import { listVendors } from '../../api/vendors.api';
 import { listCities } from '../../api/cities.api';
@@ -21,16 +22,18 @@ import { ROLES } from '../../utils/roles';
 import { sortByText } from '../../utils/sort';
 import { formatDateTime } from '../../utils/formatters';
 import { isValidDateString } from '../../utils/dateValidation';
+import { billsInLine } from '../../utils/bills';
 import { checkerOptionsFor } from '../../utils/checkers';
 import {
   RTV_STATUSES, RTV_BOOKED, DN_YES, DN_DISPOSED, BLANK_STATUS, DELIVERED_VALUES, STATUS_COLORS,
-  AFTER_STATUS, NOTE_MAX, rtvRowError,
+  AFTER_STATUS, NOTE_MAX, RTV_MIN_DISCREPANCY_QTY, rtvRowError,
 } from '../../utils/rtv';
 
 // RTV — goods a marketplace sends back, tracked until they are back in the
 // warehouse or a credit note is in hand (migration 092). A PO lands here when
-// the GRN page marks it Returned to Vendor or records a discrepancy, and leaves
-// when that stops being true — its details are kept and come back with it.
+// the GRN page marks it Returned to Vendor or records a discrepancy of at least
+// RTV_MIN_DISCREPANCY_QTY, and leaves when that stops being true — its details
+// are kept and come back with it.
 //
 // Same shape as the GRN page it is fed from: vendor tabs, a filter panel, and a
 // grid edited in place, one Save per row.
@@ -48,8 +51,9 @@ const DEFAULT_STATUS_SELECTION = [RTV_BOOKED, DN_YES, BLANK_STATUS];
 const statusFilterLabel = (v) => (v === BLANK_STATUS ? 'Not set' : v);
 const NONE_SELECTED = '__none_selected__';
 
-// v2 of the filter shape: v1 opened with every status ticked. Bump the session
-// key if it changes.
+// v4 of the filter shape: v1 opened with every status ticked, v2 had no Short
+// Qty, v3 had one (B147), v4 drops it again — under-30 shortfalls are no longer
+// captured at all (2026-12-27). Bump the session key if it changes.
 const defaultFilters = () => ({
   q: '',
   status: [...DEFAULT_STATUS_SELECTION],
@@ -94,11 +98,11 @@ const blank = (v) => v == null || String(v).trim() === '';
 const cleanStr = (v) => (blank(v) ? null : String(v).trim());
 
 export default function RTVList() {
-  const { canEdit } = useRBAC();
+  const canEdit = useRBAC().canEditPage(PAGE.RTV);
 
   const [vendorTabs, setVendorTabs] = useState([]);
   const [vendorTab, setVendorTab] = useSessionState('rtv.vendorTab', 'Blinkit');
-  const [filters, setFilters] = useSessionState('rtv.filters.v2', defaultFilters);
+  const [filters, setFilters] = useSessionState('rtv.filters.v4', defaultFilters);
   const [sort, setSort] = useSessionState('rtv.sort', { key: 'rtv_no', dir: 'desc' });
   const [page, setPage] = useSessionState('rtv.page', 1);
   const [pageSize, setPageSize] = useState(() => loadPersistedPageSize('rtv', 25));
@@ -276,6 +280,7 @@ export default function RTVList() {
       const data = rows.map(r => COLUMNS.map(c => {
         if (c.key === 'updated_at') return r.updated_at ? `${r.updated_by_name || ''} ${formatDateTime(r.updated_at)}`.trim() : '';
         const v = r[c.exportKey || c.key];
+        if (c.key === 'bill_no') return billsInLine(v);
         return v == null ? '' : v;
       }));
       const ws = XLSX.utils.aoa_to_sheet([headers, ...data]);
@@ -353,8 +358,9 @@ export default function RTVList() {
           />
         );
       case 'outward_tracking_id':
-      case 'bill_no':
         return <span className="font-mono text-gray-700 whitespace-nowrap">{r[col.key] || '—'}</span>;
+      case 'bill_no': // one per line when the PO was billed on several invoices
+        return <span className="font-mono text-gray-700 whitespace-pre">{r[col.key] || '—'}</span>;
       case 'outward_courier_name':
       case 'city':
         return <span className="text-gray-700 whitespace-nowrap">{r[col.key] || '—'}</span>;
@@ -480,7 +486,7 @@ export default function RTVList() {
         <div>
           <h1 className="text-2xl font-bold text-[#003049]">RTV</h1>
           <p className="text-gray-500 text-sm">
-            {total} return{total !== 1 ? 's' : ''} · {vendorTab} — POs returned to vendor or short on the GRN page
+            {total} return{total !== 1 ? 's' : ''} · {vendorTab} — POs returned to vendor, or {RTV_MIN_DISCREPANCY_QTY}+ short, on the GRN page
           </p>
         </div>
         <Button variant="outline" onClick={downloadXLSX} loading={exporting}>

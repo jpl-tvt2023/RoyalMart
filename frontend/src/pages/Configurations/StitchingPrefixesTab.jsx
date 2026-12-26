@@ -6,6 +6,8 @@ import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
+import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import { formatDateTime } from '../../utils/formatters';
 import { STAGES, STOCK_STAGE, EXIT_STAGE } from '../../utils/stitching';
 import {
@@ -33,6 +35,8 @@ const PREFIX_STAGES = STAGES.filter(s => s !== EXIT_STAGE);
  * lot numbered under it knows which warehouse it is in.
  */
 export default function StitchingPrefixesTab() {
+  // Add / edit / deactivate: edit on Purchase Config (111).
+  const canEdit = useRBAC().canEditPage(PAGE.PURCHASE_CONFIG);
   const [rows, setRows] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -129,7 +133,7 @@ export default function StitchingPrefixesTab() {
           Each prefix records the stage a lot was received at, which is what puts it on a Stitching tab.
           Several prefixes may point at the same stage.
         </p>
-        <Button size="sm" onClick={openAdd}><Plus size={15} />Add Prefix</Button>
+        {canEdit && <Button size="sm" onClick={openAdd}><Plus size={15} />Add Prefix</Button>}
       </div>
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
@@ -173,13 +177,17 @@ export default function StitchingPrefixesTab() {
                   </td>
                   <td className="px-4 py-2">
                     <div className="flex items-center gap-1">
-                      <button type="button" onClick={() => openEdit(row)} title="Edit" className="p-1.5 rounded hover:bg-gray-100 text-gray-500">
-                        <Pencil size={14} />
-                      </button>
-                      {!!row.is_active && (
-                        <button type="button" onClick={() => setConfirmDelete(row)} title="Deactivate" className="p-1.5 rounded hover:bg-red-50 text-red-500">
-                          <Trash2 size={14} />
+                      {canEdit && (
+                        <>
+                        <button type="button" onClick={() => openEdit(row)} title="Edit" className="p-1.5 rounded hover:bg-gray-100 text-gray-500">
+                          <Pencil size={14} />
                         </button>
+                        {!!row.is_active && (
+                          <button type="button" onClick={() => setConfirmDelete(row)} title="Deactivate" className="p-1.5 rounded hover:bg-red-50 text-red-500">
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                        </>
                       )}
                       <HistoryButton entityType="stitching_prefix" entityId={row.id} title={`${row.prefix} history`} />
                     </div>

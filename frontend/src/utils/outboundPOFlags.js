@@ -16,6 +16,13 @@ export const FLAG_META = {
     color: 'yellow',
     hint: 'This receipt was saved without a warehouse incoming number',
   },
+  // Receipts saved before the Incoming No became digits only (2026-12-19).
+  non_numeric_incoming_no: {
+    label: 'Incoming No Not a Number',
+    short: 'Inc No ≠ #',
+    color: 'yellow',
+    hint: 'This receipt’s Incoming No is not a plain number. Edit the receipt and enter the gate number in digits only',
+  },
   missing_incoming_stage: {
     label: 'Missing Incoming Stage',
     short: 'No Stage',

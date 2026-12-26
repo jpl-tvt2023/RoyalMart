@@ -6,7 +6,7 @@ const { barcodeStationUser } = require('../services/systemUser.service');
 const { signStationToken, NOT_SET_UP_MESSAGE } = require('../middleware/stationAuth');
 const { isValidDateString } = require('../utils/dateValidation');
 const {
-  KEY_MIN, KEY_MAX, batchFieldsError, normOperator, operatorError, keyError, pinError,
+  KEY_MIN, KEY_MAX, ALREADY_PRINTED, batchFieldsError, normOperator, operatorError, keyError, pinError,
 } = require('../services/barcodeStation.service');
 
 // The public Barcode Station (migration 098) -- /api/station -- and its Admin
@@ -54,9 +54,17 @@ const FAIL_SQL = `
    WHERE id = 1
    RETURNING failed_attempts, locked_until`;
 
-// Every print writes one of these audit rows. print_count is derived from them
-// at read time, never stored (idx_audit_entity serves the lookup).
+// Every print writes one of these audit rows. print_count, printed_at and
+// printed_by are derived from them at read time, never stored (idx_audit_entity
+// serves the lookup). A batch prints ONCE (2026-12-16), so print_count is 0 or
+// 1 -- older batches, printed before the rule, may show more, and the FIRST
+// print is the one named. printed_by is the description's prefix: makePrint
+// writes "<operator or Admin name> printed ...", and older rows ("<name>
+// printed labels a-b ...") read the same -- so keep that prefix as it is.
 const PRINT_ACTION = 'LABEL_BATCH_PRINT';
+const PRINT_ROWS = `FROM audit_logs a
+           WHERE a.entity_type = 'label_batch' AND a.entity_id = b.id
+             AND a.action_type = '${PRINT_ACTION}'`;
 
 const BATCH_SELECT = `
   SELECT b.id, b.outbound_vendor_id, b.stitching_party_id, b.article_id, b.pack_size, b.label_count,
@@ -64,9 +72,15 @@ const BATCH_SELECT = `
          v.name AS vendor_name, sp.name AS stitching_party_name,
          prm.category, prm.item_name, NULLIF(prm.variant, '') AS variant, prm.unit_metric,
          (SELECT COUNT(*) FROM label_keys k WHERE k.batch_id = b.id) AS key_count,
-         (SELECT COUNT(*) FROM audit_logs a
-           WHERE a.entity_type = 'label_batch' AND a.entity_id = b.id
-             AND a.action_type = '${PRINT_ACTION}') AS print_count
+         (SELECT COUNT(*) ${PRINT_ROWS}) AS print_count,
+         (SELECT a.timestamp ${PRINT_ROWS} ORDER BY a.id LIMIT 1) AS printed_at,
+         (SELECT NULLIF(substr(a.description, 1, instr(a.description, ' printed ') - 1), '')
+             ${PRINT_ROWS} ORDER BY a.id LIMIT 1) AS printed_by,
+         -- Keys scanned at least once on any stock count (102). For reference on
+         -- the batch list only: a key counts in stock only from its first scan.
+         (SELECT COUNT(*) FROM label_keys k
+           WHERE k.batch_id = b.id
+             AND EXISTS (SELECT 1 FROM stock_count_scans s WHERE s.label_key = k.label_key)) AS scanned_count
     FROM label_batches b
     JOIN outbound_vendors v        ON v.id = b.outbound_vendor_id
     JOIN packaging_raw_materials prm ON prm.id = b.article_id
@@ -85,6 +99,7 @@ function shapeBatch(r) {
     label_count: Number(r.label_count),
     key_count: Number(r.key_count),
     print_count: Number(r.print_count),
+    scanned_count: Number(r.scanned_count),
     is_generated: r.generated_at != null,
   };
 }
@@ -665,10 +680,16 @@ async function keys(req, res, next) {
   } catch (err) { next(err); }
 }
 
-// POST .../batches/:id/print { from?, to? } -- the keys to print, and the log
-// entry that says they were printed. EVERY print goes through here and writes a
+// POST .../batches/:id/print -- the keys to print, and the log entry that says
+// they were printed. EVERY print goes through here and writes a
 // LABEL_BATCH_PRINT audit row -- logged before the keys are handed over, so
-// there is no print without a record. Reprints are allowed, any number of times.
+// there is no print without a record.
+//
+// A batch prints ONCE, whole, for everyone (client, 2026-12-16): the station and
+// the Admin route share this handler, so either one's print locks the other out.
+// There is no range and no reprint -- a print that fails means a new entry. The
+// check and the audit row are one write transaction, so two devices pressing
+// Print together get one 200 and one 409, never two prints.
 //
 // `operatorOf(req)` names who printed: on the station the typed operator name
 // (validated), for an Admin their portal name. The audit user_id is req.user:
@@ -678,36 +699,51 @@ const makePrint = (operatorOf) => async function print(req, res, next) {
     const who = operatorOf(req);
     if (who.error) return res.status(400).json({ message: who.error });
 
-    const body = req.body || {};
-    const slice = await loadKeySlice(req.params.id, body.from, body.to);
+    // Always the whole batch -- a from/to in the body is ignored.
+    const slice = await loadKeySlice(req.params.id);
     if (slice.status) return res.status(slice.status).json({ message: slice.message });
 
-    const { batch, from, to } = slice;
-    const which = from === 1 && to === batch.label_count
-      ? `all ${batch.label_count} label${batch.label_count !== 1 ? 's' : ''}`
-      : `labels ${from}–${to} of ${batch.label_count}`;
-    await logAction({
-      userId: req.user.id,
-      actionType: PRINT_ACTION,
-      description: `${who.name} printed ${which} of label batch #${batch.id} (${entryText(batch.vendor_name, batch.stitching_party_name, articleLabel(batch))})`,
-      entityType: 'label_batch',
-      entityId: batch.id,
-    });
-    res.json({
-      batch: { ...batch, print_count: batch.print_count + 1 },
-      keys: slice.keys,
-      label: await labelSize(),
-    });
+    const { batch } = slice;
+    if (batch.print_count > 0) return res.status(409).json({ message: ALREADY_PRINTED });
+
+    const tx = await db.transaction('write');
+    let printed = false;
+    try {
+      const { rows } = await tx.execute({
+        sql: `SELECT COUNT(*) AS n FROM audit_logs
+               WHERE entity_type = 'label_batch' AND entity_id = ? AND action_type = ?`,
+        args: [batch.id, PRINT_ACTION],
+      });
+      if (Number(rows[0].n) === 0) {
+        await logAction({
+          client: tx,
+          userId: req.user.id,
+          actionType: PRINT_ACTION,
+          description: `${who.name} printed all ${batch.label_count} label${batch.label_count !== 1 ? 's' : ''} of label batch #${batch.id} (${entryText(batch.vendor_name, batch.stitching_party_name, articleLabel(batch))})`,
+          entityType: 'label_batch',
+          entityId: batch.id,
+        });
+        printed = true;
+      }
+      await tx.commit();
+    } catch (e) {
+      await tx.rollback();
+      throw e;
+    }
+    if (!printed) return res.status(409).json({ message: ALREADY_PRINTED });
+
+    const after = await fetchBatch(batch.id);
+    res.json({ batch: after, keys: slice.keys, label: await labelSize() });
   } catch (err) { next(err); }
 };
 
-// POST /api/station/batches/:id/print { operator, from?, to? }
+// POST /api/station/batches/:id/print { operator }
 const print = makePrint((req) => {
   const error = operatorError(req.body?.operator);
   return error ? { error } : { name: normOperator(req.body.operator) };
 });
 
-// POST /api/label-batches/:id/print { from?, to? } -- ADMIN ONLY.
+// POST /api/label-batches/:id/print -- ADMIN ONLY.
 const adminPrint = makePrint((req) => ({ name: req.user.name || req.user.username }));
 
 // GET /keys/:key -- which entry a scanned or typed key belongs to. Shows the

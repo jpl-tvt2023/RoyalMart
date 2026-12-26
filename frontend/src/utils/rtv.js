@@ -22,7 +22,8 @@ export const STATUS_COLORS = {
 };
 
 // Twin of RTV_MIN_DISCREPANCY_QTY: the smallest shortfall that counts as a
-// return. Below it a short receipt gets no RTV row.
+// return. Below it a short receipt gets no RTV row. (It replaced the RTV page's
+// Short Qty filter, 2026-12-27.)
 export const RTV_MIN_DISCREPANCY_QTY = 30;
 
 // Twin of rtvQualifies: a PO is on the RTV page while it is not Deleted and the

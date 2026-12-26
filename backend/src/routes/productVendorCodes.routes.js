@@ -1,10 +1,10 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
-const { allowRoles, ALL_ROLES } = require('../middleware/rbac');
+const { requirePage, signedIn } = require('../middleware/rbac');
 const c = require('../controllers/productVendorCodes.controller');
 
-const allAuth = allowRoles(...ALL_ROLES);
-const canWrite = allowRoles(...ALL_ROLES);
+const allAuth = signedIn; // a lookup: the PO import maps vendor codes to SKUs
+const canWrite = requirePage('products', 'edit');
 
 router.get('/',       auth, allAuth,  c.list);
 router.post('/bulk',  auth, canWrite, c.bulkUpsert);

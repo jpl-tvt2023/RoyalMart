@@ -5,9 +5,8 @@
 // the same answer before the request goes out. Change a rule or a message on
 // one side and change it on the other: the messages are verbatim.
 //
-// Every field is typed by hand. Vendor is the one required field, because the
-// page's tabs are its distinct vendors. The rules run in column order, so both
-// sides name the same field first.
+// Every field is typed by hand. Vendor is the one required field. The rules
+// run in column order, so both sides name the same field first.
 import { isValidDateString } from './dateValidation';
 
 // The editable columns, in the grid's order.
@@ -71,8 +70,14 @@ export function entryFieldsError(values) {
 
 // ---- Client only (no server twin) -------------------------------------------
 
+// Fields the page no longer shows (client, 2026-12-19). They stay in FIELDS,
+// the database and the server, so old entries keep their values; the grid, the
+// add form and the XLSX export use SHOWN_FIELDS instead, and never send them.
+export const HIDDEN_FIELDS = ['party_name', 'vendor_po_id', 'qty', 'expiry_date'];
+export const SHOWN_FIELDS = FIELDS.filter((f) => !HIDDEN_FIELDS.includes(f));
+
 // A blank entry, as form state.
-export const emptyEntry = () => Object.fromEntries(FIELDS.map((f) => [f, '']));
+export const emptyEntry = () => Object.fromEntries(SHOWN_FIELDS.map((f) => [f, '']));
 
 // The free-text fields that suggest values used before, and the /options list
 // each one draws on.

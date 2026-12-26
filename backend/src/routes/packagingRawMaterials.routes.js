@@ -1,10 +1,10 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
-const { allowRoles, ALL_ROLES } = require('../middleware/rbac');
+const { requirePage, signedIn } = require('../middleware/rbac');
 const c = require('../controllers/packagingRawMaterials.controller');
 
-const allAuth = allowRoles(...ALL_ROLES);
-const canWrite = allowRoles(...ALL_ROLES);
+const allAuth = signedIn; // a lookup: Outbound Vendors and SKU Products read the articles
+const canWrite = requirePage('packaging', 'edit');
 
 router.get('/',            auth, allAuth,  c.list);
 router.post('/bulk',       auth, canWrite, c.bulkUpsert);

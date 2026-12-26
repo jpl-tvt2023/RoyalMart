@@ -12,7 +12,7 @@ const authed = (req) => req.set('Authorization', `Bearer ${token}`);
 beforeAll(async () => {
   const res = await request(app)
     .post('/api/auth/login')
-    .send({ username: 'admin', password: 'RoyalMart#Admin' });
+    .send({ username: 'admin', password: 'RoyalMart#Admin24' });
   token = res.body.accessToken;
   const { rows } = await db.execute('SELECT id FROM users ORDER BY id LIMIT 1');
   adminId = rows[0].id;

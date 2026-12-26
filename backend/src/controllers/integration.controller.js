@@ -1,9 +1,24 @@
 const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
 const { isValidDateString } = require('../utils/dateValidation');
-const { billNoError, billNoConflicts, isBillNoUniqueViolation } = require('../services/billNo');
+const {
+  billLines, storedBills, billsText, billNoError, billDateError, billNoConflicts, isBillNoUniqueViolation,
+} = require('../services/billNo');
 const { rtvQualifies, DN_DISPOSED } = require('../services/rtv.service');
 const { textRef } = require('./rtv.controller');
+const { holderCodeSql, incomingLabelSql, lotIncomingLabelSql } = require('../services/stitching.service');
+
+// The Incoming No as ROMS prints it (115) -- see holderCodeSql. `hp` is the
+// lot's Stage Party, `osp`/`ohp` the origin receipt's prefix and party.
+const RECEIPT_CODE_SQL = holderCodeSql('COALESCE(sp.stage, r.direct_stage)', 'sp.prefix', 'hp.inc_code');
+const ORIGIN_CODE_SQL = holderCodeSql('COALESCE(osp.stage, orr.direct_stage)', 'osp.prefix', 'ohp.inc_code');
+const ENTRY_LABEL_SQL = lotIncomingLabelSql({
+  src: "'entry'",
+  stage: 'e.stage',
+  holderCode: holderCodeSql('e.stage', 'sp.prefix', 'hp.inc_code'),
+  originCode: ORIGIN_CODE_SQL,
+  originLabel: incomingLabelSql(ORIGIN_CODE_SQL, 'orr.incoming_no'),
+});
 
 // The RAMS integration: Tally -> RAMS -> ROMS.
 //
@@ -70,8 +85,12 @@ const REFS = {
              p.vendor_id, v.name AS vendor_name,
              l.category, l.item_name, l.variant, l.rate AS po_rate,
              COALESCE(r.unit_metric, l.unit_metric) AS unit_metric,
-             r.received_qty, r.received_rate, r.bill_no,
+             r.received_qty, r.qty_in_metres, r.received_rate, r.bill_no,
              sp.prefix AS incoming_prefix, r.incoming_no,
+             -- The Incoming No as ROMS prints it (115): the Stage Party's code
+             -- or the warehouse's prefix, then the number -- SSW-21 and SVS-21
+             -- are two deliveries even when one vendor sent both.
+             ${incomingLabelSql(RECEIPT_CODE_SQL, 'r.incoming_no')} AS incoming_label,
              COALESCE(sp.stage, r.direct_stage) AS stage, w.name AS warehouse_name,
              CASE WHEN op.goes_to_stitching = 1 THEN 1 ELSE 0 END AS goes_to_stitching,
              r.created_at, r.updated_at`,
@@ -83,7 +102,8 @@ const REFS = {
            LEFT JOIN outbound_products op ON op.category = l.category AND op.item_name = l.item_name
              AND op.unit_metric = l.unit_metric
            LEFT JOIN stitching_prefixes sp ON sp.id = r.incoming_prefix_id
-           LEFT JOIN warehouses w ON w.id = COALESCE(sp.warehouse_id, r.warehouse_id)`,
+           LEFT JOIN warehouses w ON w.id = COALESCE(sp.warehouse_id, r.warehouse_id)
+           LEFT JOIN stitching_parties hp ON hp.name = r.stage_party_name COLLATE NOCASE`,
     where: "r.deleted_at IS NULL AND l.deleted_at IS NULL AND p.status <> 'Deleted'",
     order: 'r.id',
   },
@@ -98,6 +118,8 @@ const REFS = {
              CASE WHEN e.parent_receipt_id IS NOT NULL THEN 'receipt' ELSE 'entry' END AS parent_src,
              COALESCE(e.parent_receipt_id, e.parent_entry_id) AS parent_id,
              sp.prefix AS incoming_prefix, e.incoming_no, e.origin_receipt_id,
+             -- The lot's label (115): the holder's code ahead of the OG.
+             ${ENTRY_LABEL_SQL} AS incoming_label,
              p.id AS po_id, p.company_id, co.name AS company_name, p.vendor_id, v.name AS vendor_name,
              l.category, l.item_name, l.variant,
              e.sent_qty, e.sent_dozens, e.received_qty, e.received_dozens,
@@ -113,7 +135,10 @@ const REFS = {
            LEFT JOIN warehouses w ON w.id = sp.warehouse_id
            LEFT JOIN outbound_po_line_receipts pr ON pr.id = e.parent_receipt_id
            LEFT JOIN stitching_prefixes psp ON psp.id = pr.incoming_prefix_id
-           LEFT JOIN stitching_entries pe ON pe.id = e.parent_entry_id`,
+           LEFT JOIN stitching_entries pe ON pe.id = e.parent_entry_id
+           LEFT JOIN stitching_parties hp ON hp.name = e.stage_party_name COLLATE NOCASE
+           LEFT JOIN stitching_prefixes osp ON osp.id = orr.incoming_prefix_id
+           LEFT JOIN stitching_parties ohp ON ohp.name = orr.stage_party_name COLLATE NOCASE`,
     where: "e.deleted_at IS NULL AND e.write_off_reason IS NULL AND p.status <> 'Deleted'",
     order: 'e.id',
   },
@@ -149,25 +174,30 @@ const NOTE_MAX = 200;
 
 const text = (v) => (v == null || String(v).trim() === '' ? null : String(v).trim());
 const reject = (reason) => ({ result: 'rejected', reason });
-const changedReason = (field, now, expected) => `${field} is now ${now == null ? 'blank' : `"${now}"`}, not ${expected == null ? 'blank' : `"${expected}"`} as RAMS read it — left for a person`;
+const changedReason = (field, now, expected) => `${field} is now ${now == null ? 'blank' : `"${billsText(now)}"`}, not ${expected == null ? 'blank' : `"${billsText(expected)}"`} as RAMS read it — left for a person`;
 
-// The parts every item shares, or a rejection.
-function readItem(item) {
+// The parts every item shares, or a rejection. The date is each target's own to
+// check when it takes more than one (`dates`).
+function readItem(item, { dates = false } = {}) {
   if (!Object.prototype.hasOwnProperty.call(item, 'expected')) {
     return { error: 'expected is required — the value RAMS read (null for a blank field)' };
   }
   const value = text(item.value);
   const date = text(item.date);
   if (!value) return { error: 'value is required' };
-  if (!date || !isValidDateString(date)) return { error: 'date must be a valid YYYY-MM-DD date' };
+  if (!date || !(dates ? billLines(date) : [date]).every(isValidDateString)) return { error: 'date must be a valid YYYY-MM-DD date' };
   return { value, date, expected: text(item.expected), note: text(item.note) && text(item.note).slice(0, NOTE_MAX) };
 }
 
-// Builty Bill No + Bill Date.
+// Builty Bill No + Bill Date. A PO billed on several invoices sends one number
+// per line in `value` and the date of each on the same line of `date`.
 async function fillBill(item, { user, dryRun }) {
-  const { value, date, expected, note, error } = readItem(item);
-  if (error) return reject(error);
-  const formatError = billNoError(value);
+  const read = readItem(item, { dates: true });
+  if (read.error) return reject(read.error);
+  const { expected, note } = read;
+  const value = storedBills(read.value);
+  const date = storedBills(read.date);
+  const formatError = billNoError(value) || billDateError(value, date);
   if (formatError) return reject(formatError);
 
   const poId = text(item.po_id);
@@ -180,15 +210,25 @@ async function fillBill(item, { user, dryRun }) {
   if (current.status === 'Deleted') return reject('PO is deleted');
   if (current.bill_no === value && current.bill_date === date) return { result: 'skipped', reason: 'Already set' };
   if ((current.bill_no ?? null) !== expected) return reject(changedReason('Bill no', current.bill_no, expected));
-  if (value !== current.bill_no) {
-    const dup = await billNoConflicts(db, value, poId);
-    if (dup.length) return reject(`Bill no "${value}" is already used on PO ${dup[0].po_id}`);
-  }
+  const taken = async (client) => {
+    if (value === current.bill_no) return null;
+    const [dup] = await billNoConflicts(client, value, poId);
+    return dup ? reject(`Bill no "${dup.bill}" is already used on PO ${dup.po_id}`) : null;
+  };
+  const clash = await taken(db);
+  if (clash) return clash;
   const change = { old: current.bill_no ?? null, new: value };
   if (dryRun) return { result: 'would_apply', ...change };
 
   const tx = await db.transaction('write');
   try {
+    // Asked again now that no other save can come in between: the UNIQUE index
+    // can't see one number among several.
+    const clashNow = await taken(tx);
+    if (clashNow) {
+      await tx.rollback();
+      return clashNow;
+    }
     const { rowsAffected } = await tx.execute({
       sql: `UPDATE marketplace_pos SET bill_no = ?, bill_date = ?, updated_by = ?, updated_at = datetime('now')
              WHERE po_id = ? AND status <> 'Deleted' AND bill_no IS ?`,
@@ -202,7 +242,7 @@ async function fillBill(item, { user, dryRun }) {
       client: tx,
       userId: user.id,
       actionType: 'ORDER_SUMMARY_AUTOFILL',
-      description: `Tally Sync set bill no on ${poId}: ${current.bill_no || '—'} → ${value} (${date})${note ? ` — ${note}` : ''}`,
+      description: `Tally Sync set bill no on ${poId}: ${billsText(current.bill_no) || '—'} → ${billsText(value)} (${billsText(date)})${note ? ` — ${note}` : ''}`,
       entityType: 'marketplace_po',
       entityRef: poId,
       changes: diffFields(current, { bill_no: value, bill_date: date }, ['bill_no', 'bill_date']),
@@ -212,7 +252,7 @@ async function fillBill(item, { user, dryRun }) {
   } catch (e) {
     await tx.rollback();
     // The pre-check can miss a bill no another save took a moment ago.
-    if (isBillNoUniqueViolation(e)) return reject(`Bill no "${value}" is already used on another PO`);
+    if (isBillNoUniqueViolation(e)) return reject(`Bill no "${billsText(value)}" is already used on another PO`);
     throw e;
   }
 }
@@ -277,6 +317,7 @@ const TARGETS = { bill: fillBill, rtv_cn: fillRtvCn };
 
 // POST /api/integration/autofill
 //   { items: [{ target: 'bill' | 'rtv_cn', po_id, value, date, expected, note? }], dry_run? }
+// (a bill's `value` and `date` may hold several, one per line)
 // Each item stands alone -- its own checks, its own transaction -- and gets a
 // result: applied, would_apply (dry run), skipped (already so) or rejected, with
 // the reason. A rejected item never stops the rest.

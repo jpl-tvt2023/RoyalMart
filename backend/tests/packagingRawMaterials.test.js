@@ -48,7 +48,7 @@ async function cleanup(category) {
 beforeAll(async () => {
   const res = await request(app)
     .post('/api/auth/login')
-    .send({ username: 'admin', password: 'RoyalMart#Admin' });
+    .send({ username: 'admin', password: 'RoyalMart#Admin24' });
   token = res.body.accessToken;
 });
 

@@ -5,18 +5,28 @@ import Button from '../../components/ui/Button';
 import { addOutboundPOLineReceipt, updateOutboundPOLineReceipt } from '../../api/outboundPOs.api';
 import { listUsersLite } from '../../api/users.api';
 import { listWarehouses } from '../../api/warehouses.api';
+import { listStitchingParties } from '../../api/stitchingParties.api';
+import { shareBillFile } from '../../api/billFiles.api';
+import PendingBills from '../../components/bills/PendingBills';
+import BillQueueList from '../../components/bills/BillQueueList';
+import { useBillQueue } from '../../components/bills/useBillQueue';
+import { NO_PENDING_BILLS, reasonOf } from '../../utils/billFiles';
 import { ROLES } from '../../utils/roles';
 import { sortByText } from '../../utils/sort';
 import { checkerOptionsFor } from '../../utils/checkers';
-import { fmtNum, STOCK_STAGE, umKind, receiptStageBlockReason, isCheckerStage } from '../../utils/stitching';
+import {
+  fmtNum, STOCK_STAGE, umKind, receiptStageBlockReason, isCheckerStage, incomingLabel, noIncCodeMessage,
+} from '../../utils/stitching';
 import {
   EMPTY_RECEIPT, INCOMING_NO_MAX, NOTE_MAX,
   receiptFieldError, stageOptionsFor, defaultReceiptStage, receiptChoiceKey, fromReceiptChoiceKey,
   isStitchingLine, receiptUmKind, receiptTakesMetres,
+  receiptUnitOptions, defaultReceiptUnit, receiptTypesLineQty, lineQtyOf,
   receiptDozensDerivable, receiptSettledDozens, receiptIsSale, receiptTakesChecker,
   outstandingOf, qtyDifference, offeredQtyDiffAction,
   receiptCountsDozens, metresPerDozen,
   receiptIsGraded, receiptGradeTotal, GRADE_FIELDS,
+  receiptTakesParty, stagePartyOptions,
 } from './receiptFields';
 
 const inputBase = 'px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30 focus:border-[#c1121f]';
@@ -51,7 +61,9 @@ function Field({ label, required, children, hint, className = '' }) {
  */
 function QtyDifference({ form, setField, line, isAdd }) {
   const outstanding = outstandingOf(line);
-  const difference = qtyDifference(form.received_qty, line);
+  // In the line's unit: a delivery counted in pcs against a line in doz is
+  // measured by the dozens it makes (migration 112).
+  const difference = qtyDifference(lineQtyOf(form, line), line);
   const offered = offeredQtyDiffAction(difference);
   const unit = line.unit_metric ? ` ${line.unit_metric}` : '';
 
@@ -148,10 +160,16 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
   const isAdd = !receipt;
   const [form, setForm] = useState(EMPTY_RECEIPT);
   const [saving, setSaving] = useState(false);
+  // Bills to put on the receipt once it is saved.
+  const [bills, setBills] = useState(NO_PENDING_BILLS);
+  const { queue, send, dismiss } = useBillQueue();
   // Warehouse POCs, for the two stages that ask who checked the goods over.
   const [checkers, setCheckers] = useState([]);
   // Our warehouses: the Warehouse stage is one option per warehouse.
   const [warehouses, setWarehouses] = useState([]);
+  // The stitching party master, for the Stage Party (115). null until loaded,
+  // so validation judges only "required" in the meantime.
+  const [parties, setParties] = useState(null);
 
   // Only articles that go through Stitching have a stage. Everything else on an
   // outbound PO is received and done with.
@@ -191,6 +209,16 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
   // A receipt with no checker stored (053's synthesized rows) stays editable
   // without inventing one, as with Bill No -- unless it is changing stage.
   const requireChecker = isAdd || stageChanged || storedChecker != null;
+  // WHO HOLDS THE GOODS at Processing, Stitching or Packing (115): the party
+  // whose book the Incoming No is in, and whose code prints before it. Once a
+  // challan has gone out of the lot the party moves with the challans, so it is
+  // changed on the Stitching page instead -- the server refuses it here.
+  const takesParty = receiptTakesParty(line, stage);
+  const storedParty = isAdd ? null : (receipt.stage_party_name || null);
+  const partyLocked = !isAdd && !stageChanged && Number(receipt.challans_out) > 0;
+  const partyOptions = stagePartyOptions(parties, stage, stageChanged ? null : storedParty);
+  const pickedParty = (parties || []).find(p => String(p.name).toLowerCase()
+    === String(form.stage_party_name ?? '').trim().toLowerCase()) || null;
   const takesMetres = receiptTakesMetres(line, kind);
   const metresFromQty = takesMetres && kind === 'metre';
   const dozensDerivable = receiptDozensDerivable(line, kind, stage);
@@ -201,6 +229,29 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
   const perDozen = takesMetres ? metresPerDozen(metres, dozenCount) : null;
   const umLabel = form.unit_metric || line.unit_metric || '';
   const processingBlocked = stitching ? receiptStageBlockReason('Processing', kind) : null;
+  // The units this delivery may be counted in (migration 112): the article's
+  // arrival unit first, the unit ordered in, and an edited receipt's own.
+  const unitOptions = receiptUnitOptions(line, receipt?.unit_metric || null);
+  // The unit a new receipt starts in, as a primitive for the reset below.
+  const startUnit = defaultReceiptUnit(line);
+  // Counted in a unit other than the line's: what it counts against the order
+  // is worked out (pcs against doz) or typed (mtr against Taga).
+  const sameUnitAsLine = !line.unit_metric
+    || String(umLabel).trim().toLowerCase() === String(line.unit_metric).trim().toLowerCase();
+  const typesLineQty = receiptTypesLineQty(form, line);
+  const orderQty = lineQtyOf(form, line);
+
+  // A different unit can change what the goods are -- pieces cannot land at
+  // Processing -- so the stage follows when it no longer fits. The order's
+  // share is a different figure in a different unit, so it is typed afresh.
+  const setUnit = (unit) => setForm((f) => {
+    const next = { ...f, unit_metric: unit, line_qty: '' };
+    if (stitching && f.incoming_stage && receiptStageBlockReason(f.incoming_stage, umKind(unit))) {
+      next.incoming_stage = defaultReceiptStage(umKind(unit));
+      next.warehouse_id = '';
+    }
+    return next;
+  });
 
   // A receipt that never had a bill number (migration 053 synthesized those from
   // the legacy flat `received` value) stays editable without inventing one —
@@ -210,15 +261,20 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
   useEffect(() => {
     setForm(isAdd ? {
       ...EMPTY_RECEIPT,
-      unit_metric: line.unit_metric || '',
+      // The unit the goods arrive in when the article has one (Socks in pcs,
+      // fabric in mtr -- migration 112), else the one ordered in.
+      unit_metric: startUnit,
       // The first stage this delivery may take: Processing for fabric that has
       // metres, Stitching for anything bought in dozens or pieces.
-      incoming_stage: stitching ? defaultReceiptStage(umKind(line.unit_metric)) : '',
+      incoming_stage: stitching ? defaultReceiptStage(umKind(startUnit)) : '',
     } : {
       received_qty: receipt.received_qty ?? '',
       // A receipt taken before migration 084 has none of its own, so it shows
       // the line's -- which is the unit it was counted in, just never recorded.
       unit_metric: receipt.unit_metric || line.unit_metric || '',
+      // The order's share, when it was typed (mtr against Taga). Worked out or
+      // not needed otherwise.
+      line_qty: receipt.line_qty ?? '',
       received_rate: receipt.received_rate ?? '',
       bill_no: receipt.bill_no ?? '',
       incoming_no: receipt.incoming_no ?? '',
@@ -248,10 +304,11 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
       // earlier stage may hold whoever entered it, which is no checker.
       outbound_bill_no: receipt.outbound_bill_no ?? '',
       checked_by: !stitching || isCheckerStage(receipt.incoming_stage) ? (receipt.checked_by ?? '') : '',
+      stage_party_name: receipt.stage_party_name ?? '',
     });
   // Primitives, not the line object: the page may hand over a fresh object on
   // any render, and resetting on identity would wipe what the user is typing.
-  }, [receipt, isAdd, line.unit_metric, stitching]);
+  }, [receipt, isAdd, line.unit_metric, startUnit, stitching]);
 
   // The Checked By list. Every receipt off the Stitching page asks, and on a
   // stitching line the stage can change under the user, so it is fetched once
@@ -274,11 +331,52 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
       });
   }, []);
 
+  // Fetched when the form opens, like the warehouses: a code set in Purchase
+  // Config a minute ago is already here.
+  useEffect(() => {
+    listStitchingParties()
+      .then(rows => setParties(sortByText(rows || [], p => p.name)))
+      .catch(() => {
+        setParties(null);
+        toast.error('Could not load the stitching party list');
+      });
+  }, []);
+
   const setField = (field, value) => setForm((f) => ({ ...f, [field]: value }));
+
+  // Puts the pending bills on the saved receipt: the new files (and on each
+  // receipt they also cover), then the bills picked from this PO.
+  const sendBills = async (rid) => {
+    const problems = [];
+    let added = 0;
+    if (bills.files.length) {
+      const out = await send(bills.files, { src: 'receipt', id: rid, also: bills.covers });
+      added += out.added.length;
+      out.failed.forEach((f) => problems.push(`${f.name}: ${f.error}`));
+    }
+    for (const b of bills.picked) {
+      try {
+        const out = await shareBillFile(b.file_id, [{ src: 'receipt', id: rid }]);
+        const mine = out.skipped.find((s) => s.src === 'receipt' && Number(s.ref_id) === rid);
+        if (mine) problems.push(`${b.name}: ${mine.reason}`);
+        else added += 1;
+      } catch (err) {
+        problems.push(`${b.name}: ${reasonOf(err)}`);
+      }
+    }
+    if (problems.length) {
+      toast.error(`The receipt is saved, but ${problems.length === 1 ? 'a bill' : `${problems.length} bills`} couldn't be added — ${problems.join('; ')}. Add ${problems.length === 1 ? 'it' : 'them'} with Add bill in the receipts table.`, { duration: 10000 });
+    } else if (added) {
+      toast.success(`${added} bill${added > 1 ? 's' : ''} attached`);
+    }
+  };
 
   const submit = async (e) => {
     e.preventDefault();
-    const err = receiptFieldError(form, { requireBillNo: isAdd || hadBillNo, requireChecker, line });
+    const err = receiptFieldError(form, {
+      requireBillNo: isAdd || hadBillNo, requireChecker, line,
+      party: { parties, stored: storedParty, stageMoved: stageChanged },
+    });
     if (err) { toast.error(err); return; }
     setSaving(true);
     try {
@@ -286,6 +384,15 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
       const payload = {
         received_qty: Number(form.received_qty),
         received_rate: Number(form.received_rate),
+        // The unit it was counted in -- the line's, or the arrival unit (112).
+        // On an edit only when it moved: a restated unit re-runs the server's
+        // forwarded-lot guards for nothing.
+        ...(String(form.unit_metric ?? '').trim()
+          && (isAdd || String(form.unit_metric).trim().toLowerCase()
+            !== String(receipt.unit_metric || line.unit_metric || '').trim().toLowerCase())
+          ? { unit_metric: String(form.unit_metric).trim() } : {}),
+        // What it counts against the order, only where nothing converts it.
+        ...(typesLineQty ? { line_qty: Number(form.line_qty) } : {}),
         incoming_no: String(form.incoming_no ?? '').trim() || null,
         process_rate: form.process_rate === '' ? null : Number(form.process_rate),
         note: String(form.note ?? '').trim() || null,
@@ -294,6 +401,9 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
         payload.incoming_stage = form.incoming_stage || null;
         // Into the Warehouse stage, which warehouse -- its prefix follows.
         if (form.incoming_stage === STOCK_STAGE) payload.warehouse_id = Number(form.warehouse_id);
+        // Who holds the goods there (115). Restating the stored one is fine:
+        // the server judges only a party new to this receipt.
+        if (takesParty) payload.stage_party_name = String(form.stage_party_name ?? '').trim();
         // Sent only when typed: a UM in metres is copied across by the server,
         // and goods bought in dozens or pieces carry none.
         payload.qty_in_metres = takesMetres && !metresFromQty && form.qty_in_metres !== ''
@@ -328,9 +438,10 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
         payload.qty_diff_action = form.qty_diff_action;
         payload.qty_diff_reason = form.qty_diff_reason.trim();
       }
+      let savedId;
       if (isAdd) {
         payload.bill_no = billNo || null;
-        await addOutboundPOLineReceipt(poId, line.id, payload);
+        savedId = (await addOutboundPOLineReceipt(poId, line.id, payload)).id;
         toast.success('Receipt added');
       } else {
         // Omit bill_no entirely for a receipt that never had one, rather than
@@ -339,8 +450,12 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
         // mandatory rule on an edit that has nothing to do with the bill number.
         if (billNo || hadBillNo) payload.bill_no = billNo || null;
         await updateOutboundPOLineReceipt(poId, line.id, receipt.id, payload);
+        savedId = receipt.id;
         toast.success('Receipt updated');
       }
+      // The bill goes on once the receipt is saved. A bill that fails leaves
+      // the receipt saved: it can be added again with Add bill in the receipts table.
+      if (savedId) await sendBills(Number(savedId));
       onSaved();
     } catch (err2) {
       toast.error(err2.response?.data?.message || (isAdd ? 'Failed to add receipt' : 'Failed to update receipt'));
@@ -360,6 +475,24 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
       : processingBlocked
         ? `Processing is not available: ${processingBlocked.split(' — ')[0].toLowerCase()}`
         : 'Where these goods arrived — the fields below follow from it';
+
+  // What the Incoming No will print as (115): the Stage Party's code at a
+  // job-work stage, so staff see "VM-41" while typing 41.
+  const typedNo = String(form.incoming_no ?? '').trim();
+  const partyCode = String(pickedParty?.inc_code ?? '').trim();
+  const incomingHint = !stitching
+    ? 'The gate register number, digits only'
+    : stage === STOCK_STAGE
+      ? `${warehouseName}'s gate register number, digits only — its code prints before it`
+      : !takesParty
+        ? 'The gate register number, digits only'
+        : !pickedParty
+          ? 'Digits only — pick the Stage Party above, and its code prints before the number'
+          : !partyCode
+            ? noIncCodeMessage(pickedParty.name)
+            : typedNo
+              ? `Digits only — shown as ${incomingLabel(partyCode, typedNo)}`
+              : `Digits only — shown as ${partyCode}-<number>`;
 
   return (
     <Modal isOpen onClose={onClose} title={isAdd ? 'Add Receipt' : 'Edit Receipt'} size="lg">
@@ -395,6 +528,36 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
             </Field>
           )}
 
+          {/* WHO HOLDS THE GOODS there (115), straight under the Stage: the
+              party whose book the Incoming No is in. Its Inc No code prints
+              before the number, so a party without one can't be picked. */}
+          {takesParty && (
+            <Field
+              label="Stage Party"
+              required
+              className="sm:col-span-2"
+              hint={partyLocked
+                ? 'Challans have gone out of this lot — change its Stage Party on the Stitching page'
+                : pickedParty && !String(pickedParty.inc_code ?? '').trim()
+                  ? noIncCodeMessage(pickedParty.name)
+                  : `Who holds the goods at ${stage} — the Incoming No is a number in their book`}
+            >
+              <select
+                value={form.stage_party_name}
+                onChange={e => setField('stage_party_name', e.target.value)}
+                className={inputCls}
+                disabled={partyLocked}
+              >
+                <option value="">Stage Party…</option>
+                {partyOptions.map(p => (
+                  <option key={p.name} value={p.name}>
+                    {p.name}{p.inc_code ? ` (${p.inc_code})` : ' — no Inc No code'}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+
           {/* Goods that never reach the Stitching page have no stage, but they
               land in one of our warehouses -- asked first, in the Stage's slot
               (migration 107). */}
@@ -418,7 +581,7 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
           <Field
             label="Received Qty"
             required
-            hint={line.unit_metric ? `In ${line.unit_metric}, as ordered` : undefined}
+            hint={umLabel ? `In ${umLabel}${sameUnitAsLine ? ', as ordered' : ''}` : undefined}
           >
             <input
               type="number" min={0.01} step="0.01"
@@ -430,19 +593,72 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
             />
           </Field>
 
-          {/* The unit the quantity above is in: the one the line was ordered in,
-              never chosen here. A delivery counted in another unit would change
-              what its quantity means -- and, with the UM deciding whether goods
-              count metres or dozens, which figures this form asks for. Stored
-              on the receipt (migration 084) so a later edit to the line cannot
-              reinterpret a past delivery; the server refuses any other unit. */}
-          <Field label="UM" required hint="As ordered on the line">
-            <input
-              value={form.unit_metric || ''}
-              disabled
-              className={`${inputCls} bg-gray-50 text-gray-500`}
-            />
-          </Field>
+          {/* The unit the quantity above is in. The one the line was ordered in,
+              or -- where the Outbound Product List names one ("Receive in",
+              migration 112) -- the unit the goods arrive and are billed in,
+              offered first: Socks in pcs against doz, fabric in mtr against
+              Taga. The line still counts in its own unit, through the box
+              beside this one. Stored on the receipt (084) so a later edit to
+              the line cannot reinterpret a past delivery; the server refuses
+              any unit not offered here. */}
+          {unitOptions.length > 1 ? (
+            <Field
+              label="UM"
+              required
+              hint={sameUnitAsLine ? 'As ordered on the line' : `As received — the line is ordered in ${line.unit_metric}`}
+            >
+              <select
+                value={form.unit_metric || ''}
+                onChange={e => setUnit(e.target.value)}
+                className={inputCls}
+              >
+                {unitOptions.map(u => (
+                  <option key={u} value={u}>
+                    {u}{String(u).toLowerCase() === String(line.unit_metric || '').toLowerCase() ? ' (as ordered)' : ''}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : (
+            <Field label="UM" required hint="As ordered on the line">
+              <input
+                value={form.unit_metric || ''}
+                disabled
+                className={`${inputCls} bg-gray-50 text-gray-500`}
+              />
+            </Field>
+          )}
+
+          {/* What a delivery counted in another unit counts against the ORDER,
+              in the line's unit -- the figure its Received, Pending and the Qty
+              difference use. Pieces against dozens are worked out; nothing
+              converts metres to Taga (a Taga varies by roll), so that is
+              counted and typed, as the Taga count always was. */}
+          {!sameUnitAsLine && (typesLineQty ? (
+            <Field
+              label={`Qty in ${line.unit_metric}`}
+              required
+              hint={`How many of the ${fmtNum(line.qty)} ${line.unit_metric} ordered — what the order counts`}
+            >
+              <input
+                type="number" min={0.01} step="0.01"
+                value={form.line_qty}
+                onChange={e => setField('line_qty', e.target.value)}
+                className={inputCls}
+              />
+            </Field>
+          ) : (
+            <Field
+              label="Counts against the order"
+              hint={`${fmtNum(form.received_qty || 0)} ${umLabel} in ${line.unit_metric} — worked out for you`}
+            >
+              <input
+                value={orderQty == null ? '' : `${fmtNum(orderQty)} ${line.unit_metric}`}
+                disabled
+                className={`${inputCls} bg-gray-50 text-gray-500`}
+              />
+            </Field>
+          ))}
 
           {/* Fabric is bought in taga and worked in metres, and no factor
               converts the two — the user counts and enters it. A UM that IS
@@ -578,14 +794,15 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
             <Field
               label="Incoming No"
               required={stitching}
-              hint={stitching
-                ? 'The gate register number — the code that prints before it follows from the stage'
-                : 'Free text — the gate register reference'}
+              hint={incomingHint}
             >
+              {/* Not stripped as it is typed: an older receipt's non-numeric
+                  number shows as it is, and Save says what is wrong with it. */}
               <input
                 value={form.incoming_no}
                 onChange={e => setField('incoming_no', e.target.value)}
                 className={inputCls}
+                inputMode="numeric"
                 maxLength={INCOMING_NO_MAX}
                 placeholder="e.g. 0077"
               />
@@ -636,6 +853,23 @@ export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) 
           line={line}
           isAdd={isAdd}
         />
+
+        {/* The bill itself, as a file or a photo, or one already on another
+            receipt of this PO. Sent once the receipt is saved. */}
+        {poId && (
+          <>
+            <PendingBills
+              poId={poId}
+              src="receipt"
+              selfId={receipt?.id ?? null}
+              current={Number(receipt?.bill_file_count) || 0}
+              value={bills}
+              onChange={setBills}
+              disabled={saving}
+            />
+            <BillQueueList queue={queue} onDismiss={dismiss} />
+          </>
+        )}
 
         <div className="flex justify-end gap-2 pt-2">
           <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>

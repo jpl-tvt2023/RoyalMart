@@ -13,6 +13,7 @@ const TITLES = [
   ['/barcode-station', 'Barcode Station'],
   ['/dashboard', null],
   ['/admin/users', 'User Management'],
+  ['/admin/roles', 'Roles & permissions'],
   ['/admin/purchase-config', 'Purchase Config'],
   ['/products', 'SKU Products'],
   ['/packaging-items', 'Packaging Items'],
@@ -32,7 +33,9 @@ const TITLES = [
   ['/outbound/purchase-orders', 'Outbound Purchase Orders'],
   ['/outbound/stitching', 'Stitching'],
   ['/outbound/vendors', 'Outbound Vendors'],
-  ['/stock', 'Stock'],
+  ['/stock/rates', 'Stock Rates'],
+  ['/stock/status', 'Stock Status'],
+  ['/stock', 'Current Stock'],
 ];
 
 function resolveTitle(pathname) {

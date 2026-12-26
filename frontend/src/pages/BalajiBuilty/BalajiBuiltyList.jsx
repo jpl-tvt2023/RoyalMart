@@ -12,10 +12,11 @@ import PartyNameInput from '../../components/ui/PartyNameInput';
 import { HistoryButton } from '../../components/shared/HistoryDrawer';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import {
   listBalajiBuilty, getBalajiBuiltyTabs, getBalajiBuiltyOptions, updateBalajiBuilty, deleteBalajiBuilty,
 } from '../../api/balajiBuilty.api';
-import { FIELDS, LABELS, DATE_FIELDS, SUGGESTIONS, MONO_FIELDS, entryFieldsError } from '../../utils/balajiBuilty';
+import { SHOWN_FIELDS, LABELS, DATE_FIELDS, SUGGESTIONS, MONO_FIELDS, entryFieldsError } from '../../utils/balajiBuilty';
 import { formatDateTime } from '../../utils/formatters';
 import BalajiBuiltyFormModal from './BalajiBuiltyFormModal';
 
@@ -24,13 +25,12 @@ import BalajiBuiltyFormModal from './BalajiBuiltyFormModal';
 // (free text, with suggestions from values used before), and only PO ID
 // (P001, P002 ... assigned on save) and Last Updated are the system's.
 //
-// TABS ARE THE DATA. There is no vendor master behind this page: it opens on
-// All, and each distinct vendor typed into an entry becomes a tab of its own
-// (compared ignoring case), counted under the current filters.
+// One All tab, counted under the current filters (per-vendor tabs were dropped,
+// 2026-12-19). Party Name, PO No., Quantity and Expiry Date are no longer shown
+// -- see HIDDEN_FIELDS.
 
 const DIRTY_ROW = 'bg-amber-50/60';
 const UNSAVED_LEGEND = [{ swatch: DIRTY_ROW, label: 'Unsaved changes' }];
-const ALL_TAB = 'All';
 
 const isoLocal = (d) => {
   const y = d.getFullYear();
@@ -53,18 +53,15 @@ const defaultFilters = () => ({
 
 const COLUMNS = [
   { key: 'po_id', label: 'PO ID' },
-  ...FIELDS.map((key) => ({ key, label: LABELS[key] })),
+  ...SHOWN_FIELDS.map((key) => ({ key, label: LABELS[key] })),
   { key: 'updated_at', label: 'Last Updated' },
 ];
 
 // Room for each editable cell, so the grid stays readable while typing.
 const CELL_WIDTH = {
-  po_date: 'w-[9.5rem]', vendor: 'min-w-[9rem]', party_name: 'min-w-[14rem]', vendor_po_id: 'min-w-[9rem]',
-  qty: 'w-24', city: 'min-w-[8rem]', expiry_date: 'w-[9.5rem]', dispatch_date: 'w-[9.5rem]',
+  po_date: 'w-[9.5rem]', vendor: 'min-w-[9rem]', city: 'min-w-[8rem]', dispatch_date: 'w-[9.5rem]',
   courier: 'min-w-[9rem]', tracking_id: 'min-w-[10rem]', bill_no: 'min-w-[8rem]', bill_date: 'w-[9.5rem]',
 };
-
-const sameVendor = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
 
 const filterParams = (f) => {
   const params = {};
@@ -73,10 +70,9 @@ const filterParams = (f) => {
 };
 
 export default function BalajiBuiltyList() {
-  const { canEdit } = useRBAC();
+  const canEdit = useRBAC().canEditPage(PAGE.BALAJI_BUILTY);
 
-  const [tabs, setTabs] = useState({ all: 0, vendors: [] });
-  const [vendorTab, setVendorTab] = useSessionState('balajiBuilty.vendorTab', ALL_TAB);
+  const [allCount, setAllCount] = useState(0);
   const [filters, setFilters] = useSessionState('balajiBuilty.filters', defaultFilters);
   const [sort, setSort] = useSessionState('balajiBuilty.sort', { key: 'po_id', dir: 'desc' });
   const [page, setPage] = useSessionState('balajiBuilty.page', 1);
@@ -97,14 +93,11 @@ export default function BalajiBuiltyList() {
 
   const buildParams = useCallback((overrides = {}) => {
     const f = overrides.filters ?? filters;
-    const v = overrides.vendor ?? vendorTab;
     const s = overrides.sort ?? sort;
     const p = overrides.page ?? page;
     const ps = overrides.pageSize ?? pageSize;
-    const params = { page: p, page_size: ps, sort_by: s.key, sort_dir: s.dir, ...filterParams(f) };
-    if (v && v !== ALL_TAB) params.vendor = v;
-    return params;
-  }, [filters, vendorTab, sort, page, pageSize]);
+    return { page: p, page_size: ps, sort_by: s.key, sort_dir: s.dir, ...filterParams(f) };
+  }, [filters, sort, page, pageSize]);
 
   const load = useCallback((overrides) => {
     setLoading(true);
@@ -115,21 +108,12 @@ export default function BalajiBuiltyList() {
       .finally(() => setLoading(false));
   }, [buildParams]);
 
-  // The tabs follow the data: a vendor typed into an entry becomes a tab. When
-  // the remembered tab's last entry has gone, fall back to All.
+  // The All tab's count, under the current filters.
   const loadTabs = useCallback((overrideFilters) => {
     getBalajiBuiltyTabs(filterParams(overrideFilters ?? filters))
-      .then(res => {
-        const next = { all: res.all || 0, vendors: res.vendors || [] };
-        setTabs(next);
-        if (vendorTab !== ALL_TAB && !next.vendors.some(t => sameVendor(t.vendor, vendorTab))) {
-          setVendorTab(ALL_TAB);
-          setPage(1);
-          load({ vendor: ALL_TAB, page: 1 });
-        }
-      })
+      .then(res => setAllCount(res.all || 0))
       .catch(() => {});
-  }, [filters, vendorTab, setVendorTab, setPage, load]);
+  }, [filters]);
 
   const loadOptions = useCallback(() => {
     getBalajiBuiltyOptions()
@@ -157,12 +141,6 @@ export default function BalajiBuiltyList() {
   const setFilter = (k, v) => setFilters(f => ({ ...f, [k]: v }));
   const applySearch = () => { setPage(1); load({ page: 1 }); loadTabs(); };
   const clearFilters = () => { const f = defaultFilters(); setFilters(f); setPage(1); load({ filters: f, page: 1 }); loadTabs(f); };
-
-  const switchTab = (key) => {
-    setVendorTab(key);
-    setPage(1);
-    load({ vendor: key, page: 1 });
-  };
 
   const toggleSort = (key) => {
     setSort(s => {
@@ -248,8 +226,7 @@ export default function BalajiBuiltyList() {
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Balaji Builty');
       const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
-      const tabSlug = String(vendorTab).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'all';
-      XLSX.writeFile(wb, `balaji-builty-${tabSlug}-${stamp}.xlsx`);
+      XLSX.writeFile(wb, `balaji-builty-all-${stamp}.xlsx`);
     } catch (err) {
       toast.error(err.response?.data?.message || 'Export failed');
     } finally { setExporting(false); }
@@ -264,12 +241,6 @@ export default function BalajiBuiltyList() {
       ? <ArrowUp size={12} className="text-[#c1121f]" />
       : <ArrowDown size={12} className="text-[#c1121f]" />;
   };
-
-  const tabList = [
-    { key: ALL_TAB, label: 'All', count: tabs.all },
-    ...tabs.vendors.map(t => ({ key: t.vendor, label: t.vendor, count: t.count })),
-  ];
-  const activeTab = tabList.find(t => sameVendor(t.key, vendorTab))?.key ?? ALL_TAB;
 
   const renderCell = (row, key, onKey) => {
     const width = CELL_WIDTH[key] || '';
@@ -298,12 +269,11 @@ export default function BalajiBuiltyList() {
       <td key={key} className={`px-3 py-2 ${width}`}>
         <input
           type={DATE_FIELDS.includes(key) ? 'date' : 'text'}
-          inputMode={key === 'qty' ? 'numeric' : undefined}
           value={value}
           onChange={e => setEdit(row.po_id, { [key]: e.target.value })}
           onKeyDown={onKey}
           placeholder="—"
-          className={`${cellCls} ${MONO_FIELDS.includes(key) ? 'font-mono' : ''} ${key === 'qty' ? 'text-right' : ''}`}
+          className={`${cellCls} ${MONO_FIELDS.includes(key) ? 'font-mono' : ''}`}
         />
       </td>
     );
@@ -326,16 +296,9 @@ export default function BalajiBuiltyList() {
       </div>
 
       <div className="flex gap-1 mb-4 border-b border-gray-200 overflow-x-auto">
-        {tabList.map(t => (
-          <button
-            key={t.key}
-            type="button"
-            onClick={() => switchTab(t.key)}
-            className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px whitespace-nowrap transition-colors ${activeTab === t.key ? 'border-[#c1121f] text-[#c1121f]' : 'border-transparent text-gray-500 hover:text-[#003049]'}`}
-          >
-            {t.label} <span className="ml-1 text-gray-400">({t.count ?? 0})</span>
-          </button>
-        ))}
+        <span className="px-4 py-2 text-sm font-medium border-b-2 -mb-px whitespace-nowrap border-[#c1121f] text-[#c1121f]">
+          All <span className="ml-1 text-gray-400">({allCount})</span>
+        </span>
       </div>
 
       <div className="bg-white border border-gray-200 rounded-xl p-4 mb-4">
@@ -402,7 +365,7 @@ export default function BalajiBuiltyList() {
                 return (
                   <tr key={row.po_id} className={`border-b border-gray-100 ${dirty ? DIRTY_ROW : 'hover:bg-gray-50'}`}>
                     <td className="px-3 py-2 font-mono text-gray-700 whitespace-nowrap">{row.po_id}</td>
-                    {FIELDS.map(key => renderCell(row, key, onKey))}
+                    {SHOWN_FIELDS.map(key => renderCell(row, key, onKey))}
                     <td className="px-3 py-2 whitespace-nowrap">
                       <div className="text-gray-700">{row.updated_by_name || '—'}</div>
                       <div className="text-xs text-gray-400">{formatDateTime(row.updated_at)}</div>
@@ -450,7 +413,7 @@ export default function BalajiBuiltyList() {
           </table>
           {!loading && items.length === 0 && (
             <p className="text-center text-gray-400 py-8">
-              {tabs.all === 0 && tabs.vendors.length === 0
+              {allCount === 0
                 ? 'No entries yet — use Add entry to create the first one'
                 : 'No entries match the current filters'}
             </p>
@@ -467,7 +430,6 @@ export default function BalajiBuiltyList() {
 
       {adding && (
         <BalajiBuiltyFormModal
-          defaultVendor={activeTab !== ALL_TAB ? activeTab : ''}
           options={options}
           onClose={() => setAdding(false)}
           onSaved={() => { setAdding(false); refreshAll(); }}
@@ -481,7 +443,7 @@ export default function BalajiBuiltyList() {
         loading={deleting}
         title={confirmDelete ? `Delete ${confirmDelete.po_id}?` : 'Delete entry?'}
         message={confirmDelete
-          ? `${confirmDelete.po_id} (${confirmDelete.vendor}${confirmDelete.vendor_po_id ? `, PO No. ${confirmDelete.vendor_po_id}` : ''}) will be removed from Balaji Builty. Its number is not reused.`
+          ? `${confirmDelete.po_id} (${confirmDelete.vendor}) will be removed from Balaji Builty. Its number is not reused.`
           : ''}
         confirmLabel="Delete"
       />
@@ -503,7 +465,6 @@ export default function BalajiBuiltyList() {
                   <tr>
                     <th className="px-3 py-2 text-left font-semibold">PO ID</th>
                     <th className="px-3 py-2 text-left font-semibold">Vendor</th>
-                    <th className="px-3 py-2 text-left font-semibold">PO No.</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -511,7 +472,6 @@ export default function BalajiBuiltyList() {
                     <tr key={c.po_id} className="bg-red-50/60 border-t border-gray-100">
                       <td className="px-3 py-2 font-mono text-xs">{c.po_id}</td>
                       <td className="px-3 py-2">{c.vendor}</td>
-                      <td className="px-3 py-2 font-mono text-xs">{c.vendor_po_id || '—'}</td>
                     </tr>
                   ))}
                 </tbody>

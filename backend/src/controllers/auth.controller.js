@@ -5,6 +5,7 @@ const db = require('../config/db');
 const { logAction } = require('../services/auditLog.service');
 const { validatePassword } = require('../services/passwordPolicy');
 const { isSystemUser } = require('../services/systemUser.service');
+const { accessOf } = require('../services/permissions');
 
 const MFA_ISSUER = 'Royal Mart ROMS';
 const {
@@ -30,9 +31,30 @@ async function loadUserRoles(userId) {
   return rows.map(r => r.role);
 }
 
-function signRefresh(userId) {
-  return jwt.sign({ id: userId }, JWT_REFRESH_SECRET, { expiresIn: JWT_REFRESH_EXPIRY });
+// The refresh token carries token_version (111): deactivating a user or an
+// Admin password reset bumps it, so every refresh cookie issued before stops
+// working. A token from before 111 has no v and counts as 0, the column's
+// default, so sessions survive the deploy.
+function signRefresh(user) {
+  return jwt.sign({ id: user.id, v: Number(user.token_version || 0) }, JWT_REFRESH_SECRET, { expiresIn: JWT_REFRESH_EXPIRY });
 }
+
+// What the client needs to know about the signed-in user: who they are, and
+// the pages they hold (it hides the rest -- the server enforces).
+async function sessionUser(user) {
+  const access = await accessOf(user.id, { fresh: true });
+  return {
+    id: Number(user.id),
+    name: user.name,
+    username: user.username,
+    roles: access.roles,
+    isAdmin: access.isAdmin,
+    pages: access.pages,
+    is_first_login: !!user.is_first_login,
+  };
+}
+
+const DEACTIVATED = 'This account is deactivated. Ask an Admin to reactivate it.';
 
 async function login(req, res, next) {
   try {
@@ -62,6 +84,13 @@ async function login(req, res, next) {
       return res.status(401).json({ message: 'Incorrect password' });
     }
 
+    // Checked after the password, so only someone who knows it learns the
+    // account exists but is switched off.
+    if (!user.is_active) {
+      await logAction({ userId: user.id, actionType: 'LOGIN_FAILED', description: `Refused login for deactivated user ${user.username}`, entityType: 'user', entityId: user.id });
+      return res.status(401).json({ message: DEACTIVATED });
+    }
+
     // Second factor (only for users who have enrolled & enabled TOTP).
     if (user.mfa_enabled && user.mfa_secret) {
       const { mfaToken } = req.body;
@@ -77,7 +106,7 @@ async function login(req, res, next) {
 
     user.roles = await loadUserRoles(user.id);
     const accessToken = signAccess(user);
-    const refreshToken = signRefresh(user.id);
+    const refreshToken = signRefresh(user);
 
     const isProd = process.env.NODE_ENV === 'production';
     res.cookie('refreshToken', refreshToken, {
@@ -89,10 +118,7 @@ async function login(req, res, next) {
 
     await logAction({ userId: user.id, actionType: 'LOGIN', description: `${user.name} logged in`, entityType: 'user', entityId: user.id });
 
-    res.json({
-      accessToken,
-      user: { id: user.id, name: user.name, username: user.username, roles: user.roles, is_first_login: !!user.is_first_login },
-    });
+    res.json({ accessToken, user: await sessionUser(user) });
   } catch (err) { next(err); }
 }
 
@@ -107,9 +133,23 @@ async function refresh(req, res, next) {
     const { rows } = await db.execute({ sql: 'SELECT * FROM users WHERE id = ?', args: [payload.id] });
     const user = rows[0];
     if (!user) return res.status(401).json({ message: 'User not found' });
+    if (!user.is_active) return res.status(401).json({ message: DEACTIVATED });
+    if (Number(payload.v || 0) !== Number(user.token_version || 0)) {
+      return res.status(401).json({ message: 'Your session has ended. Please sign in again.' });
+    }
 
     user.roles = await loadUserRoles(user.id);
     res.json({ accessToken: signAccess(user) });
+  } catch (err) { next(err); }
+}
+
+// GET /api/auth/me -- the signed-in user with their live roles and pages, so
+// the client picks up a permission change without signing in again.
+async function me(req, res, next) {
+  try {
+    const { rows } = await db.execute({ sql: 'SELECT * FROM users WHERE id = ?', args: [req.user.id] });
+    if (!rows.length) return res.status(401).json({ message: 'User not found' });
+    res.json(await sessionUser(rows[0]));
   } catch (err) { next(err); }
 }
 
@@ -199,4 +239,4 @@ async function mfaDisable(req, res, next) {
   } catch (err) { next(err); }
 }
 
-module.exports = { login, refresh, changePassword, logout, mfaEnroll, mfaVerify, mfaDisable };
+module.exports = { login, refresh, me, changePassword, logout, mfaEnroll, mfaVerify, mfaDisable };

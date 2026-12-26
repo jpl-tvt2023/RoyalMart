@@ -19,12 +19,12 @@ const patchRtv = (id, body) => A(request(app).patch(`/api/rtv/${id}`)).send(body
 const rtvFor = async (poId, query = {}) => (await listRtv(query)).body.rows.find(r => r.po_id === poId);
 
 // A dispatched marketplace PO of 40 units (room for a shortfall big enough to
-// be listed -- RTV_LIST_MIN_DISCREPANCY_QTY), with a bill on it -- everything the
+// be captured -- RTV_MIN_DISCREPANCY_QTY), with a bill on it -- everything the
 // RTV page reads off the Builty page is there to be read.
-async function shipped(vendor = 'Blinkit') {
+async function shipped(vendor = 'Blinkit', qty = 40) {
   const created = await A(request(app).post('/api/marketplace-pos')).send({
     vendor, vendor_po_id: `RTV-${uid()}`, po_date: '2026-09-01', city: 'Delhi',
-    lines: [{ line_no: 1, item_code: 'ITEM-1', qty: 40 }],
+    lines: [{ line_no: 1, item_code: 'ITEM-1', qty }],
   });
   expect(created.status).toBe(201);
   const poId = created.body.po_id;
@@ -43,7 +43,7 @@ const short = (poId, dn = `DN${uid()}`) => patchSummary(poId, {
 });
 
 beforeAll(async () => {
-  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin' });
+  const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin24' });
   token = login.body.accessToken;
   adminId = login.body.user.id;
   await db.execute({ sql: "INSERT OR IGNORE INTO user_roles (user_id, role) VALUES (?, 'Warehouse_POC')", args: [adminId] });
@@ -338,6 +338,20 @@ describe('Filtering the RTV page', () => {
     const counts = await A(request(app).get('/api/rtv/counts-by-vendor')).query({ status: 'RTV Booked' });
     const listed = await listRtv({ vendor: 'Blinkit', status: 'RTV Booked' });
     expect(counts.body.counts.Blinkit).toBe(listed.body.total);
+  });
+
+  // The Short Qty view filter (B147) gave way to the >= 30 rule on 2026-12-27.
+  // A leftover short_qty from an old saved filter must not narrow anything.
+  test('short_qty is no longer a filter', async () => {
+    const big = await shipped();
+    await short(big);
+    const back = await shipped();
+    await returned(back);
+
+    const ids = async (query) => (await listRtv({ vendor: 'Blinkit', status: '', ...query })).body.rows.map(r => r.po_id);
+    const all = await ids({});
+    expect(all).toEqual(expect.arrayContaining([big, back]));
+    expect(await ids({ short_qty: '1000' })).toEqual(all);
   });
 });
 

@@ -5,10 +5,12 @@ import {
   stageLabel, destinationOptions, warehouseTabKey, warehouseIdOfTab, warehouseIncLabel,
   DOZEN_STAGES, countsDozens, balanceUnitFor, stageRateUnit, stageRateSuffix, stageRateLabel, metresPerDozen,
   carriedIncomingNo, soleActivePrefix,
+  INC_CODE_MIN, INC_CODE_MAX, incCodeError, noIncCodeMessage, incomingLabel,
   challanError, revertReasonError, CHALLAN_MAX, REVERT_REASON_MAX, fmtQty,
   writeOffReasonError, WRITE_OFF_REASON_MAX, STATUSES, OPEN_STATUSES, statusesFor,
   GRADED_STAGES, isGradedStage, GRADE_COLUMNS, gradesOf, RATE_STAGES, isRateStage,
-  umKind, countsInDozens, derivedDozens, receiptHasMetres, receiptStageBlockReason,
+  umKind, countsInDozens, derivedDozens, convertQty, receiptHasMetres, receiptStageBlockReason,
+  CHALLAN_DIFF_ACTIONS, offeredChallanDiff, challanDiffError, rolloverReasonError, ROLLOVER_REASON_MAX,
   DOZEN_UMS, METRE_UMS, PIECE_UMS, CHECKER_STAGES, isCheckerStage,
 } from '../stitching';
 
@@ -354,5 +356,64 @@ describe('what a UM means', () => {
       .toBe('Processing counts metres — goods bought in dozens or pieces cannot be received there');
     expect(receiptStageBlockReason('Processing', umKind('mtr'))).toBeNull();
     expect(receiptStageBlockReason('Stitching', umKind('pcs'))).toBeNull();
+  });
+
+  // Migration 112: a receipt counted in the unit the goods arrive in, restated
+  // in the line's. The backend's stitching.test.js asserts the same values.
+  // Migration 113: Write off / Rollover on a challan. The backend's
+  // stitching.test.js asserts the same values against its twins.
+  test('what a challan does about what it leaves behind or sends over', () => {
+    expect(CHALLAN_DIFF_ACTIONS).toEqual(['write_off', 'rollover']);
+    expect(ROLLOVER_REASON_MAX).toBe(300);
+    expect(offeredChallanDiff(-2)).toBe('write_off');
+    expect(offeredChallanDiff(2)).toBe('rollover');
+    expect(offeredChallanDiff(0.004)).toBeNull();
+    expect(offeredChallanDiff(null)).toBeNull();
+    expect(challanDiffError(null, -2, '')).toBeNull();
+    expect(challanDiffError('write_off', 0, 'x')).toBe('Nothing to write off — this challan sends all that is left on the lot');
+    expect(challanDiffError('rollover', -2, 'x')).toBe('Nothing to roll over — this challan does not send more than is left');
+    expect(challanDiffError('write_off', -2, ' ')).toBe('A reason is required to write material off');
+    expect(challanDiffError('rollover', 2, '')).toBe('A reason is required to roll over the excess');
+    expect(challanDiffError('rollover', 2, 'x'.repeat(301))).toBe('Reason can be at most 300 characters');
+    expect(challanDiffError('rollover', 2, 'extra pieces')).toBeNull();
+    expect(rolloverReasonError('fine')).toBeNull();
+  });
+
+  test('what one unit is in another', () => {
+    expect(convertQty(3600, 'pcs', 'doz')).toBe(300);
+    expect(convertQty(3605, 'pcs', 'doz')).toBe(300.42);
+    expect(convertQty(25, 'Dzn', 'pcs')).toBe(300);
+    expect(convertQty(40, 'doz', 'dozen')).toBe(40);
+    expect(convertQty(36, 'Taga', 'taga')).toBe(36);
+    expect(convertQty(3075, 'mtr', 'Taga')).toBeNull();
+    expect(convertQty(3075, 'mtr', 'meters')).toBe(3075);
+    expect(convertQty('', 'pcs', 'doz')).toBeNull();
+    expect(convertQty(10, '', 'doz')).toBeNull();
+  });
+});
+
+// 115: a party's Inc No code and the label a receipt's number prints as. Twins
+// of incCodeError / noIncCodeMessage / incomingLabelSql in the backend's
+// stitching.service.js -- the same values the backend suite asserts.
+describe('Inc No code and the Incoming No label (115)', () => {
+  test('a code is 2 to 5 letters, optional', () => {
+    expect([INC_CODE_MIN, INC_CODE_MAX]).toEqual([2, 5]);
+    for (const ok of ['', null, 'VM', 'mkc', 'SVSXY']) expect(incCodeError(ok)).toBeNull();
+    for (const bad of ['A', 'ABCDEF', 'V1', 'V-M']) {
+      expect(incCodeError(bad)).toBe('Inc No code must be 2 to 5 letters (A–Z)');
+    }
+  });
+
+  test('a party with no code says where to set one', () => {
+    expect(noIncCodeMessage('Alok Dying'))
+      .toBe('Alok Dying has no Inc No code — set one in Admin → Purchase Config → Stitching Parties');
+  });
+
+  test('the label is code-number, and an old non-numeric number prints as typed', () => {
+    expect(incomingLabel('VM', '41')).toBe('VM-41');
+    expect(incomingLabel('VM', ' 41 ')).toBe('VM-41');
+    expect(incomingLabel(null, '41')).toBe('41');
+    expect(incomingLabel('MKC', '151 (MKC-12)')).toBe('151 (MKC-12)');
+    expect(incomingLabel('VM', '')).toBeNull();
   });
 });

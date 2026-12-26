@@ -102,9 +102,10 @@ export async function generateLabelBatch(id, operator) {
 
 // Logs the print and returns what to print -- { batch, keys, label } -- for
 // PrintPortal, which renders it off-screen. The station's only way to keys:
-// viewing them is Admin-only (labelBatches.api.js). range = { from?, to? }.
-export async function printLabelBatch(id, operator, range = {}) {
-  const { data } = await station.post(`/batches/${id}/print`, { operator, ...range });
+// viewing them is Admin-only (labelBatches.api.js). Always the whole batch, and
+// only once: a second print answers 409 (ALREADY_PRINTED).
+export async function printLabelBatch(id, operator) {
+  const { data } = await station.post(`/batches/${id}/print`, { operator });
   return data;
 }
 
@@ -117,7 +118,7 @@ export async function findLabelKey(key) {
 // ---- Stock counts (migrations 102, 103) -----------------------------------
 // The count is the IST day: no start, no close -- the day's first scan creates
 // it, midnight finishes it. The station never learns whether a pack was Out --
-// missed scans are Admin/Owner only, in the portal (stock.api.js).
+// the results are the portal's (stock.api.js).
 
 // { today, count, progress, last_finished } -- count is null before the day's
 // first scan.
@@ -132,7 +133,14 @@ export async function getTodayCount() {
 // earlier day, when that was another one), and every later scan that day is
 // rejected as already_counted (counted_on names the floor it was counted on).
 // Re-sending is harmless. The server puts the scans into TODAY's count.
+//
+// A send gives up after SCAN_TIMEOUT_MS (rejecting with code ECONNABORTED and
+// no response) so one hung request cannot freeze the phone's queue: the batch
+// stays queued and the panel re-sends it. The timed-out request may still have
+// committed -- scanQueue.ownResend tells that re-send's answer apart.
+export const SCAN_TIMEOUT_MS = 15000;
+
 export async function sendScans({ operator, floor_id, keys }) {
-  const { data } = await station.post('/counts/today/scans', { operator, floor_id, keys });
+  const { data } = await station.post('/counts/today/scans', { operator, floor_id, keys }, { timeout: SCAN_TIMEOUT_MS });
   return data;
 }

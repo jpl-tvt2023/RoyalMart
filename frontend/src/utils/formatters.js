@@ -20,6 +20,16 @@ export function formatDateTime(dateStr) {
   return d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: IST });
 }
 
+// Full timestamp to the second, 12-hour, IST: "19 Dec 2026, 10:42:07 AM".
+export function formatTimestamp(dateStr) {
+  const d = parseAsUtc(dateStr);
+  if (!d) return '';
+  return d.toLocaleString('en-IN', {
+    day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true, timeZone: IST,
+  }).replace(/\b(am|pm)\b/i, (m) => m.toUpperCase());
+}
+
 export function formatQty(qty) {
   if (qty === null || qty === undefined) return '0';
   return parseInt(qty).toLocaleString('en-IN');

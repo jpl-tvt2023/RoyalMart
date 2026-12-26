@@ -20,4 +20,14 @@ async function userHasRole(userId, role) {
   return rows.length > 0;
 }
 
-module.exports = { userQualifiesAs, userHasRole };
+// A deactivated user (111) can stay on the records they are already on, but
+// cannot be newly assigned. Null (unassigning) is fine.
+async function userIsActive(userId) {
+  if (userId == null) return true;
+  const { rows } = await db.execute({ sql: 'SELECT is_active FROM users WHERE id = ?', args: [Number(userId)] });
+  return rows.length > 0 && Boolean(rows[0].is_active);
+}
+
+const INACTIVE_USER = 'That user is deactivated and cannot be assigned';
+
+module.exports = { userQualifiesAs, userHasRole, userIsActive, INACTIVE_USER };

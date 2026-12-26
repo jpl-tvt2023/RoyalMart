@@ -4,6 +4,8 @@ import * as XLSX from 'xlsx';
 import { Plus, Pencil, Trash2, RotateCcw, FileText, Download, ArrowUp, ArrowDown, ArrowUpDown, ChevronDown } from 'lucide-react';
 import toast from 'react-hot-toast';
 import AppShell from '../../components/layout/AppShell';
+import { useRBAC } from '../../hooks/useRBAC';
+import { PAGE } from '../../utils/permissions';
 import Button from '../../components/ui/Button';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import Badge from '../../components/ui/Badge';
@@ -121,6 +123,7 @@ const EXPORT_COLUMNS = [
 const pending = (l) => Math.max(0, l.qty - l.received - l.short);
 
 export default function OutboundPOList() {
+  const canEdit = useRBAC().canEditPage(PAGE.OUTBOUND_POS);
   const navigate = useNavigate();
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
@@ -331,7 +334,7 @@ export default function OutboundPOList() {
         </div>
         <div className="flex gap-2">
           <Button variant="ghost" onClick={handleDownload} loading={downloading}><Download size={16} />Download XLSX</Button>
-          <Button onClick={() => navigate('/outbound/purchase-orders/new')}><Plus size={16} />Add PO</Button>
+          {canEdit && <Button onClick={() => navigate('/outbound/purchase-orders/new')}><Plus size={16} />Add PO</Button>}
         </div>
       </div>
 
@@ -494,11 +497,11 @@ export default function OutboundPOList() {
                         <td rowSpan={lines.length} className="px-4 py-3 align-middle">
                           <div className="flex items-center gap-1">
                             <Link to={`/outbound/purchase-orders/${po.id}`} title="View/Edit" className="p-1.5 rounded hover:bg-blue-50 text-blue-500"><Pencil size={14} /></Link>
-                            {po.status === 'Deleted' ? (
+                            {canEdit && (po.status === 'Deleted' ? (
                               <button onClick={() => setConfirmRestore(po)} title="Restore" className="p-1.5 rounded hover:bg-green-50 text-green-600"><RotateCcw size={14} /></button>
                             ) : (
                               <button onClick={() => setConfirmDelete(po)} title="Delete" className="p-1.5 rounded hover:bg-red-50 text-red-500"><Trash2 size={14} /></button>
-                            )}
+                            ))}
                           </div>
                         </td>
                         <td rowSpan={lines.length} className="px-4 py-3 align-middle">

@@ -1,6 +1,7 @@
 const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
 const { pairKey, normText, loadOutboundProducts } = require('../services/outboundProducts.service');
+const { rawLinkError } = require('../services/stockStatus.service');
 
 const PACKAGING_RAW_MATERIAL_FIELDS = ['category', 'item_name', 'variant', 'unit_metric'];
 const BULK_LIMIT = 2000;
@@ -76,6 +77,17 @@ async function labelBatchCount(id) {
 
 const labelBatchMessage = (category, itemName, variant, count) =>
   `Cannot delete "${category} / ${itemName}${variant ? ` / ${variant}` : ''}" — ${count} Barcode Station label batch${count !== 1 ? 'es use' : ' uses'} it.`;
+
+// The stock rate card (109) also points at an article by id, and its dated
+// rates are the history behind past stock values -- so an article with rates
+// is not deleted either.
+async function stockRateCount(id) {
+  const { rows } = await db.execute({ sql: 'SELECT COUNT(*) AS c FROM article_rates WHERE article_id = ?', args: [id] });
+  return Number(rows[0].c);
+}
+
+const stockRateMessage = (category, itemName, variant) =>
+  `Cannot delete "${category} / ${itemName}${variant ? ` / ${variant}` : ''}" — it has stock rates.`;
 
 async function list(req, res, next) {
   try {
@@ -180,6 +192,20 @@ async function update(req, res, next) {
     const itemName = listed.item_name;
     const unitMetric = listed.unit_metric;
 
+    // COUNTS AS (114): an article linked to a raw product -- on Admin ->
+    // Purchase Config -> Stock Setup, never here -- must stay one that can be:
+    // a Raw Material article counted in dozens or pieces (rawLinkError).
+    // Moving it out of Raw Material, or to another unit, would leave Stock
+    // Status counting it as stock it no longer is.
+    if (existing[0].raw_product_id != null && rawLinkError({ category, unit_metric: unitMetric })) {
+      const { rows: linked } = await db.execute({ sql: 'SELECT name FROM raw_products WHERE id = ?', args: [existing[0].raw_product_id] });
+      if (linked.length) {
+        return res.status(400).json({
+          message: `${existing[0].item_name}${existing[0].variant ? ` · ${existing[0].variant}` : ''} counts as ${linked[0].name} — unlink it under Admin → Purchase Config → Stock Setup first`,
+        });
+      }
+    }
+
     // Only a change to the (category, item_name, variant) identity can orphan
     // a vendor mapping -- a plain unit_metric edit is always safe. Rather than
     // blocking the edit, the rename is cascaded onto any vendor mapping still
@@ -244,6 +270,9 @@ async function remove(req, res, next) {
     if (batches) {
       return res.status(400).json({ message: labelBatchMessage(existing[0].category, existing[0].item_name, existing[0].variant, batches) });
     }
+    if (await stockRateCount(id)) {
+      return res.status(400).json({ message: stockRateMessage(existing[0].category, existing[0].item_name, existing[0].variant) });
+    }
 
     const { rows } = await db.execute({ sql: 'DELETE FROM packaging_raw_materials WHERE id = ? RETURNING category, item_name, variant', args: [id] });
     await logAction({
@@ -281,6 +310,7 @@ async function bulkDelete(req, res, next) {
       if (names.length) { skipped.push({ id: row.id, reason: referencedMessage(row.category, row.item_name, row.variant, names) }); continue; }
       const batches = await labelBatchCount(row.id);
       if (batches) skipped.push({ id: row.id, reason: labelBatchMessage(row.category, row.item_name, row.variant, batches) });
+      else if (await stockRateCount(row.id)) skipped.push({ id: row.id, reason: stockRateMessage(row.category, row.item_name, row.variant) });
       else deletableIds.push(row.id);
     }
     if (!deletableIds.length) return res.json({ deleted: 0, skipped });

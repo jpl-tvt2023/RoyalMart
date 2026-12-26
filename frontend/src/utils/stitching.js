@@ -95,6 +95,28 @@ export const derivedDozens = (receivedQty, kind) => {
   return null;
 };
 
+// Twin of convertQty on the server (migration 112): a quantity counted in one
+// unit, restated in another, or null when nothing converts the two and it has to
+// be typed. Same name or same kind is the same quantity; pieces and dozens are
+// twelve to the dozen (2dp); metres against Taga never converts.
+const umKey = (um) => String(um ?? '').toLowerCase().replace(/[\s.]/g, '');
+
+export const convertQty = (qty, fromUm, toUm) => {
+  if (qty == null || qty === '') return null;
+  const n = Number(qty);
+  if (!Number.isFinite(n)) return null;
+  const from = umKey(fromUm);
+  const to = umKey(toUm);
+  if (!from || !to) return null;
+  if (from === to) return n;
+  const fromKind = umKind(fromUm);
+  const toKind = umKind(toUm);
+  if (fromKind && fromKind === toKind) return n;
+  if (fromKind === 'piece' && toKind === 'dozen') return Math.round((n / PIECES_PER_DOZEN) * 100) / 100;
+  if (fromKind === 'dozen' && toKind === 'piece') return Math.round(n * PIECES_PER_DOZEN * 100) / 100;
+  return null;
+};
+
 // Twin of receiptHasMetres on the server.
 export const receiptHasMetres = (kind) => !countsInDozens(kind);
 
@@ -329,6 +351,46 @@ export const writeOffReasonError = (value) => {
   return null;
 };
 
+// WRITE OFF and ROLLOVER on a challan (migration 113, client 2026-12-20) --
+// the PO receipt's Qty difference, measured against the lot instead of a PO
+// line. The difference is the challan's total sent less what is left on the lot,
+// in the lot's unit. Exactly one box is ever offered:
+//   write_off  sends LESS: the rest of the lot is never going anywhere, so it is
+//              written off in the same save -- the same row the lot's own Write
+//              off makes -- and the lot reads Forwarded.
+//   rollover   sends MORE: the excess is accepted rather than refused, and the
+//              reason is kept on the challan (rollover_reason). Without it, an
+//              over-send is refused as it always was.
+// Decided once, when the challan is added. Twin in backend/src/services/stitching.service.js, messages verbatim.
+export const CHALLAN_DIFF_ACTIONS = ['write_off', 'rollover'];
+export const ROLLOVER_REASON_MAX = 300;
+
+export const rolloverReasonError = (value) => {
+  const text = String(value ?? '').trim();
+  if (!text) return 'A reason is required to roll over the excess';
+  if (text.length > ROLLOVER_REASON_MAX) return `Reason can be at most ${ROLLOVER_REASON_MAX} characters`;
+  return null;
+};
+
+export const offeredChallanDiff = (diff) => {
+  const n = Number(diff);
+  if (diff == null || diff === '' || !Number.isFinite(n) || Math.abs(n) <= EPSILON) return null;
+  return n < 0 ? 'write_off' : 'rollover';
+};
+
+export const challanDiffError = (action, diff, reason) => {
+  if (action == null || action === '') return null;
+  if (!CHALLAN_DIFF_ACTIONS.includes(action)) {
+    return `Qty difference action must be one of ${CHALLAN_DIFF_ACTIONS.join(', ')}`;
+  }
+  if (offeredChallanDiff(diff) !== action) {
+    return action === 'write_off'
+      ? 'Nothing to write off — this challan sends all that is left on the lot'
+      : 'Nothing to roll over — this challan does not send more than is left';
+  }
+  return action === 'write_off' ? writeOffReasonError(reason) : rolloverReasonError(reason);
+};
+
 // Trailing zeros are noise in a table; 62.5 reads better than 62.50.
 export const fmtNum = (v) => (v == null || v === '' ? '—' : String(Math.round(Number(v) * 100) / 100));
 
@@ -346,5 +408,36 @@ export const fmtQty = (value, unit) => {
   return unit ? `${n} ${unit}` : n;
 };
 
-export const fullIncomingNo = (row) =>
-  `${row.incoming_prefix || ''}${row.incoming_no || ''}` || null;
+// THE INCOMING NO (115, the user 2026-12-23). Each job-work party numbers what
+// arrives in its own book, so a number is printed with the code of the party
+// holding the goods -- VM-41 is Vicky Mhatre's 41st lot -- or a warehouse's
+// prefix at a warehouse (PNL-387). The server builds every label a screen shows
+// (incoming_label, holderCodeSql in stitching.service.js); what lives here is
+// the party master's code rule and the receipt form's live preview.
+//
+// Twins of INC_CODE_MIN / INC_CODE_MAX / INC_CODE_RE / incCodeError /
+// noIncCodeMessage in backend/src/services/stitching.service.js -- keep the
+// messages verbatim.
+export const INC_CODE_MIN = 2;
+export const INC_CODE_MAX = 5;
+export const INC_CODE_RE = /^[A-Za-z]{2,5}$/;
+
+export const incCodeError = (value) => {
+  const s = String(value ?? '').trim();
+  if (!s) return null;
+  if (!INC_CODE_RE.test(s)) return `Inc No code must be ${INC_CODE_MIN} to ${INC_CODE_MAX} letters (A–Z)`;
+  return null;
+};
+
+export const noIncCodeMessage = (name) =>
+  `${name} has no Inc No code — set one in Admin → Purchase Config → Stitching Parties`;
+
+// "<code>-<number>", the way the server prints a receipt's number
+// (incomingLabelSql). A number with a non-digit in it prints as typed.
+export const incomingLabel = (code, no) => {
+  const n = String(no ?? '').trim();
+  if (!n) return null;
+  const c = String(code ?? '').trim();
+  if (!c || /\D/.test(n)) return n;
+  return `${c}-${n}`;
+};

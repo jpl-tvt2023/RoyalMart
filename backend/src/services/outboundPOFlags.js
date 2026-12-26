@@ -56,6 +56,21 @@ const FLAGS = {
     sql: "(r.incoming_no IS NULL OR TRIM(r.incoming_no) = '') AND r.direct_stage IS NULL",
     js: (r) => (r.incoming_no == null || String(r.incoming_no).trim() === '') && r.direct_stage == null,
   },
+  non_numeric_incoming_no: {
+    label: 'Incoming No Not a Number',
+    short: 'Inc No ≠ #',
+    color: 'yellow',
+    // The Incoming No is digits only (the user, 2026-12-19), and every save
+    // enforces it -- this surfaces the receipts saved before that, keyed as
+    // free text (IN-4521, 01/july, 349 (MKC-12)), until someone corrects them.
+    // RAMS lists a delivery's lines by this number, so until then such a
+    // receipt can sit apart from the rest of its delivery there.
+    //
+    // A blank value is missing_incoming_no's business, not this flag's. GLOB is
+    // SQLite's built-in pattern match: '*[^0-9]*' is "holds a non-digit".
+    sql: "r.incoming_no IS NOT NULL AND TRIM(r.incoming_no) <> '' AND TRIM(r.incoming_no) GLOB '*[^0-9]*'",
+    js: (r) => r.incoming_no != null && String(r.incoming_no).trim() !== '' && /\D/.test(String(r.incoming_no).trim()),
+  },
   missing_incoming_stage: {
     label: 'Missing Incoming Stage',
     short: 'No Stage',

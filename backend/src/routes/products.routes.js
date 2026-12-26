@@ -1,10 +1,10 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
-const { allowRoles, ALL_ROLES } = require('../middleware/rbac');
+const { requirePage } = require('../middleware/rbac');
 const c = require('../controllers/products.controller');
 
-const allAuth = allowRoles(...ALL_ROLES);
-const canWrite = allowRoles(...ALL_ROLES);
+const allAuth = requirePage('products', 'view');
+const canWrite = requirePage('products', 'edit');
 
 router.get('/',           auth, allAuth,  c.list);
 router.post('/bulk',      auth, canWrite, c.bulkUpsert);

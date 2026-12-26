@@ -3,7 +3,7 @@ import JsBarcode from 'jsbarcode';
 import {
   batchFieldsError, operatorError, keyError, pinError, labelSizeError, wholeNumberError, printModeError,
   labelPageError, labelPageHeight,
-  KEY_RE, PIN_RE, LABEL_COUNT_MAX, PACK_SIZE_MAX, PRINT_MODES, articleLabel, keyCountLabel, printCountLabel,
+  KEY_RE, PIN_RE, LABEL_COUNT_MAX, PACK_SIZE_MAX, PRINT_MODES, ALREADY_PRINTED, articleLabel, keyCountLabel, printCountLabel, isPrinted, scannedCountLabel,
   scanBatchError, scanFieldsError, SCAN_BATCH_MAX,
 } from '../barcodeStation';
 import { encodeKey } from '../../pages/BarcodeStation/stationHelpers';
@@ -63,6 +63,8 @@ describe('operator, key and PIN', () => {
 
   test('print mode: dialog or direct (migration 100)', () => {
     expect(PRINT_MODES).toEqual(['dialog', 'direct']);
+    // Verbatim the backend's (barcodeStation.service.js), asserted there too.
+    expect(ALREADY_PRINTED).toBe('These barcodes have already been printed');
     expect(printModeError('dialog')).toBeNull();
     expect(printModeError('direct')).toBeNull();
     for (const bad of ['fax', '', null, 'Direct']) expect(printModeError(bad)).toBe('Print mode must be dialog or direct');
@@ -114,7 +116,13 @@ describe('labels', () => {
     expect(keyCountLabel(180)).toBe('180 keys');
     expect(keyCountLabel(1)).toBe('1 key');
     expect(printCountLabel(0)).toBe('not printed yet');
-    expect(printCountLabel(2)).toBe('printed 2×');
+    expect(printCountLabel(1)).toBe('printed');
+    expect(printCountLabel(2)).toBe('printed'); // printed before the print-once rule
+    expect(isPrinted({ print_count: 0 })).toBe(false);
+    expect(isPrinted({ print_count: 1 })).toBe(true);
+    expect(isPrinted(null)).toBe(false);
+    expect(scannedCountLabel(4)).toBe('4 scanned');
+    expect(scannedCountLabel(undefined)).toBe('0 scanned');
   });
 });
 

@@ -18,6 +18,8 @@ const BOOLEAN_FIELDS = {
   mfa_enabled: ['Yes', 'No'],
 };
 
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
 function displayValue(field, v) {
   if (v === null || v === undefined || v === '') return '—';
   const bool = BOOLEAN_FIELDS[field];
@@ -25,7 +27,9 @@ function displayValue(field, v) {
     const truthy = v === 1 || v === '1' || v === true || v === 'true';
     return truthy ? bool[0] : bool[1];
   }
-  if (/^\d{4}-\d{2}-\d{2}$/.test(String(v))) return formatDate(v);
+  // A PO's several bills are stored one per line.
+  if (field === 'bill_no' || field === 'bill_date') return String(v).split('\n').map(s => (ISO_DAY.test(s) ? formatDate(s) : s)).join(', ');
+  if (ISO_DAY.test(String(v))) return formatDate(v);
   return String(v);
 }
 

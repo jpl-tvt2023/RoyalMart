@@ -26,6 +26,10 @@ app.use(cors({
     else cb(new Error('Not allowed by CORS'));
   },
   credentials: true,
+  // Let browsers cache the preflight (Chrome caps it at 2 h). Without it they
+  // re-ask with an OPTIONS request whenever 5 s pass between calls, so every
+  // Barcode Station scan on a weak warehouse 4G paid two round trips, not one.
+  maxAge: 7200,
 }));
 app.use(express.json({ limit: '256kb' }));
 app.use(cookieParser());
@@ -33,6 +37,7 @@ app.use(globalLimiter);
 
 app.use('/api/auth',         require('./src/routes/auth.routes'));
 app.use('/api/users',        require('./src/routes/users.routes'));
+app.use('/api/roles',        require('./src/routes/roles.routes'));
 app.use('/api/products',     require('./src/routes/products.routes'));
 app.use('/api/raw-products', require('./src/routes/rawProducts.routes'));
 app.use('/api/procurement', require('./src/routes/procurement.routes'));
@@ -47,6 +52,8 @@ app.use('/api/configurations', require('./src/routes/configurations.routes'));
 app.use('/api/outbound-vendors', require('./src/routes/outboundVendors.routes'));
 app.use('/api/outbound-pos', require('./src/routes/outboundPOs.routes'));
 app.use('/api/stitching', require('./src/routes/stitching.routes'));
+// Bills on receipt lots and challans (110): a picked file or a photo, kept in ROMS.
+app.use('/api/bill-files', require('./src/routes/billFiles.routes'));
 app.use('/api/packaging-raw-materials', require('./src/routes/packagingRawMaterials.routes'));
 app.use('/api/audit-logs',   require('./src/routes/audit.routes'));
 app.use('/api/integration',  require('./src/routes/integration.routes'));
@@ -56,6 +63,10 @@ app.use('/api/station',      require('./src/routes/station.routes'));
 app.use('/api/label-batches', require('./src/routes/labelBatches.routes'));
 // Stock from the daily counts (102): results for everyone, the rest Admin/Owner.
 app.use('/api/stock',        require('./src/routes/stockReports.routes'));
+// The stock rate card (109): rupees per article unit, Admin/Owner only.
+app.use('/api/stock-rates',  require('./src/routes/stockRates.routes'));
+// Stock Status (114): T-1 stock against open POs, and what is in transit.
+app.use('/api/stock-status', require('./src/routes/stockStatus.routes'));
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 
