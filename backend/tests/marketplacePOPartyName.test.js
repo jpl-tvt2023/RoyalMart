@@ -46,7 +46,7 @@ async function makePO(overrides = {}) {
 beforeAll(async () => {
   const login = await request(app)
     .post('/api/auth/login')
-    .send({ username: 'admin', password: 'RoyalMart#Admin' });
+    .send({ username: 'admin', password: 'RoyalMart#Admin24' });
   token = login.body.accessToken;
 
   await db.execute({
