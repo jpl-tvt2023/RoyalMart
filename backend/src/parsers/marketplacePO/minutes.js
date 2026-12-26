@@ -1,5 +1,6 @@
 const XLSX = require('xlsx');
 const { parseIndianDate } = require('./dates');
+const { gstFromParts } = require('./rates');
 
 function cellText(v) {
   return v == null ? '' : String(v).replace(/\s+/g, ' ').trim();
@@ -64,6 +65,12 @@ async function parseMinutes(buffer) {
   const fsnCol = header.findIndex(h => /^FSN\/ISBN13$/i.test(h));
   const qtyCol = header.findIndex(h => /^Quantity$/i.test(h));
   const titleCol = header.findIndex(h => /^Title$/i.test(h));
+  // The Supplier Price includes tax, so the rate before tax is the Taxable Value
+  // over the quantity. Optional: a sheet without these columns still imports.
+  const taxableCol = header.findIndex(h => /^Taxable Value$/i.test(h));
+  const gstCols = [/^IGST Rate$/i, /^SGST(\/UTGST)? Rate$/i, /^CGST Rate$/i, /^CESS Rate$/i]
+    .map(re => header.findIndex(h => re.test(h)));
+  const amount = (v) => parseFloat(cellText(v).replace(/,/g, ''));
   if (fsnCol === -1 || qtyCol === -1) throw new Error('Flipkart Minutes table is missing FSN/Quantity columns');
 
   const lines = [];
@@ -74,11 +81,14 @@ async function parseMinutes(buffer) {
     const item_code = cellText(row[fsnCol]);
     const qty = parseInt(cellText(row[qtyCol]), 10);
     if (!item_code || !Number.isFinite(qty) || qty <= 0) continue;
+    const taxable = taxableCol === -1 ? NaN : amount(row[taxableCol]);
     lines.push({
       line_no: lines.length + 1,
       item_code,
       item_desc: titleCol === -1 ? '' : cellText(row[titleCol]),
       qty,
+      rate: Number.isFinite(taxable) ? taxable / qty : null,
+      gst_pct: gstCols.includes(-1) ? null : gstFromParts(...gstCols.map(c => cellText(row[c]))),
     });
   }
 

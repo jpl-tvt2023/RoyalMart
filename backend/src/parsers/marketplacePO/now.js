@@ -53,6 +53,7 @@ const ASIN_LINE = /^([A-Z0-9]{10})SKU:/;
 // between the qty digits and the unit cost's integer part is ambiguous, so we
 // recover qty as round(total / unit) by trying each possible unit suffix and
 // keeping the one that yields a whole number — mirrors blinkit.js.
+// Returns { qty, unit }, or null.
 function recoverQty(qtyUnitGlued, totalCost) {
   const m = qtyUnitGlued.match(/^(\d+)\.(\d+)$/);
   if (!m) return null;
@@ -63,7 +64,7 @@ function recoverQty(qtyUnitGlued, totalCost) {
     if (!(unit > 0)) continue;
     const q = totalCost / unit;
     const qr = Math.round(q);
-    if (qr > 0 && Math.abs(q - qr) < 0.01) return qr;
+    if (qr > 0 && Math.abs(q - qr) < 0.01) return { qty: qr, unit };
   }
   return null;
 }
@@ -118,8 +119,8 @@ async function parseNow(buffer) {
     const blob = block.join('');
     const tail = blob.match(/(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4})(\d+\.\d+)\s*INR\s*(\d+(?:\.\d+)?)\s*INR/);
     if (!tail) continue; // page-break/header fragment without a real data row
-    const qty = recoverQty(tail[2], parseFloat(tail[3]));
-    if (!(qty > 0)) continue;
+    const row = recoverQty(tail[2], parseFloat(tail[3]));
+    if (!row) continue;
 
     // Description = everything between the ASIN/SKU label and the delivery
     // window block (seller SKU + model + title), best-effort and human-readable.
@@ -130,7 +131,8 @@ async function parseNow(buffer) {
     }
     const item_desc = descLines.join(' ').replace(/\s+/g, ' ').replace(/^SKU:\s*/i, '').trim();
 
-    result.push({ line_no: result.length + 1, item_code: asin, item_desc, qty });
+    // The PDF prints a Unit Cost and no tax at all, so the GST rate is unknown.
+    result.push({ line_no: result.length + 1, item_code: asin, item_desc, qty: row.qty, rate: row.unit, gst_pct: null });
   }
 
   if (result.length === 0) throw new Error('No line items found in Amazon Now PDF');

@@ -41,16 +41,21 @@ describe('Myntra parser', () => {
       po_expiry_date: null, expected_delivery_date: null, party_name: null, city: null,
     });
     expect(out.lines).toEqual([
-      { line_no: 1, item_code: 'SKU-A', item_desc: '', qty: 11 },
-      { line_no: 2, item_code: 'SKU-B', item_desc: '', qty: 4 },
+      { line_no: 1, item_code: 'SKU-A', item_desc: '', qty: 11, rate: 100, gst_pct: 5 },
+      { line_no: 2, item_code: 'SKU-B', item_desc: '', qty: 4, rate: 100, gst_pct: 5 },
     ]);
+  });
+
+  test('a SKU priced differently over its cartons takes the average over its pieces', async () => {
+    const out = await parseMyntra(book([row({ qty: 30, price: 100 }), row({ qty: 10, price: 120, carton: '2' })]));
+    expect(out.lines).toEqual([{ line_no: 1, item_code: 'SKU-A', item_desc: '', qty: 40, rate: 105, gst_pct: 5 }]);
   });
 
   test('finds columns by label, in any order, without the date-format suffix', async () => {
     const header = ['SKU Code', 'Quantity', 'PO Barcode', 'Invoice Date', 'Slot Date'];
     const out = await parseMyntra(book([['SKU-Z', 7, 'STNX-01', '13/11/2026', '2026-11-21']], header));
     expect(out).toMatchObject({ vendor_po_id: 'STNX-01', po_date: '2026-11-13', appointment_date: '2026-11-21' });
-    expect(out.lines).toEqual([{ line_no: 1, item_code: 'SKU-Z', item_desc: '', qty: 7 }]);
+    expect(out.lines).toEqual([{ line_no: 1, item_code: 'SKU-Z', item_desc: '', qty: 7, rate: null, gst_pct: null }]);
   });
 
   test('reads dates Excel typed as serial day numbers', async () => {

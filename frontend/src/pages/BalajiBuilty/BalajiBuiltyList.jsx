@@ -1,22 +1,25 @@
 import { useEffect, useState, useCallback } from 'react';
 import * as XLSX from 'xlsx';
-import { ArrowUp, ArrowDown, ArrowUpDown, Download, Plus, Save, Trash2, X } from 'lucide-react';
+import { ArrowUp, ArrowDown, ArrowUpDown, Download, History, Plus, Save, Trash2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import AppShell from '../../components/layout/AppShell';
+import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import Legend from '../../components/ui/Legend';
 import Pagination, { loadPersistedPageSize, persistPageSize } from '../../components/ui/Pagination';
 import PartyNameInput from '../../components/ui/PartyNameInput';
-import { HistoryButton } from '../../components/shared/HistoryDrawer';
+import HistoryDrawer from '../../components/shared/HistoryDrawer';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useRBAC } from '../../hooks/useRBAC';
 import { PAGE } from '../../utils/permissions';
 import {
   listBalajiBuilty, getBalajiBuiltyTabs, getBalajiBuiltyOptions, updateBalajiBuilty, deleteBalajiBuilty,
 } from '../../api/balajiBuilty.api';
-import { SHOWN_FIELDS, LABELS, DATE_FIELDS, SUGGESTIONS, MONO_FIELDS, entryFieldsError } from '../../utils/balajiBuilty';
+import {
+  SHOWN_FIELDS, LABELS, DATE_FIELDS, SUGGESTIONS, MONO_FIELDS, STATUSES, entryFieldsError,
+} from '../../utils/balajiBuilty';
 import { formatDateTime } from '../../utils/formatters';
 import BalajiBuiltyFormModal from './BalajiBuiltyFormModal';
 
@@ -26,8 +29,13 @@ import BalajiBuiltyFormModal from './BalajiBuiltyFormModal';
 // (P001, P002 ... assigned on save) and Last Updated are the system's.
 //
 // One All tab, counted under the current filters (per-vendor tabs were dropped,
-// 2026-12-19). Party Name, PO No., Quantity and Expiry Date are no longer shown
-// -- see HIDDEN_FIELDS.
+// 2026-12-19). Party Name, PO No. and Expiry Date are no longer shown -- see
+// HIDDEN_FIELDS.
+//
+// Each entry is Open until staff pick Closed in its row (migration 117). The
+// page opens on the Open ones, and the count and the XLSX follow the filter.
+
+const STATUS_COLORS = { Open: 'blue', Closed: 'green' };
 
 const DIRTY_ROW = 'bg-amber-50/60';
 const UNSAVED_LEGEND = [{ swatch: DIRTY_ROW, label: 'Unsaved changes' }];
@@ -49,6 +57,7 @@ const defaultFilters = () => ({
   po_date_to:   defaultPoDateTo(),
   city:         '',
   courier:      '',
+  status:       'Open',
 });
 
 const COLUMNS = [
@@ -59,9 +68,16 @@ const COLUMNS = [
 
 // Room for each editable cell, so the grid stays readable while typing.
 const CELL_WIDTH = {
-  po_date: 'w-[9.5rem]', vendor: 'min-w-[9rem]', city: 'min-w-[8rem]', dispatch_date: 'w-[9.5rem]',
+  po_date: 'w-[9.5rem]', qty: 'min-w-[6rem]', vendor: 'min-w-[9rem]', city: 'min-w-[8rem]', dispatch_date: 'w-[9.5rem]',
   courier: 'min-w-[9rem]', tracking_id: 'min-w-[10rem]', bill_no: 'min-w-[8rem]', bill_date: 'w-[9.5rem]',
+  status: 'min-w-[7rem]',
 };
+
+// The grid is wider than most screens, so the actions column (Save, History,
+// Delete) is pinned to its right edge. The line on its left is drawn inside the
+// cell: a collapsed table's borders do not move with a pinned cell, and its
+// cells take no shadow.
+const PINNED = "sticky right-0 before:absolute before:inset-y-0 before:left-0 before:w-px before:bg-gray-200 before:content-['']";
 
 const filterParams = (f) => {
   const params = {};
@@ -73,7 +89,10 @@ export default function BalajiBuiltyList() {
   const canEdit = useRBAC().canEditPage(PAGE.BALAJI_BUILTY);
 
   const [allCount, setAllCount] = useState(0);
-  const [filters, setFilters] = useSessionState('balajiBuilty.filters', defaultFilters);
+  const [anyEntries, setAnyEntries] = useState(true);
+  // Named filters2 since Status joined (117): filters remembered from before it
+  // carry no status, and would list everything under a select reading Open.
+  const [filters, setFilters] = useSessionState('balajiBuilty.filters2', defaultFilters);
   const [sort, setSort] = useSessionState('balajiBuilty.sort', { key: 'po_id', dir: 'desc' });
   const [page, setPage] = useSessionState('balajiBuilty.page', 1);
   const [pageSize, setPageSize] = useState(() => loadPersistedPageSize('balajiBuilty', 25));
@@ -89,6 +108,7 @@ export default function BalajiBuiltyList() {
   const [conflict, setConflict] = useState(null);
   const [adding, setAdding] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(null);
+  const [historyId, setHistoryId] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
   const buildParams = useCallback((overrides = {}) => {
@@ -108,10 +128,11 @@ export default function BalajiBuiltyList() {
       .finally(() => setLoading(false));
   }, [buildParams]);
 
-  // The All tab's count, under the current filters.
+  // The All tab's count, under the current filters. The vendors come back whatever
+  // the filters are, so none at all means the page has no entries yet.
   const loadTabs = useCallback((overrideFilters) => {
     getBalajiBuiltyTabs(filterParams(overrideFilters ?? filters))
-      .then(res => setAllCount(res.all || 0))
+      .then(res => { setAllCount(res.all || 0); setAnyEntries((res.vendors || []).length > 0); })
       .catch(() => {});
   }, [filters]);
 
@@ -226,7 +247,7 @@ export default function BalajiBuiltyList() {
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Balaji Builty');
       const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
-      XLSX.writeFile(wb, `balaji-builty-all-${stamp}.xlsx`);
+      XLSX.writeFile(wb, `balaji-builty-${filters.status.toLowerCase()}-${stamp}.xlsx`);
     } catch (err) {
       toast.error(err.response?.data?.message || 'Export failed');
     } finally { setExporting(false); }
@@ -245,6 +266,25 @@ export default function BalajiBuiltyList() {
   const renderCell = (row, key, onKey) => {
     const width = CELL_WIDTH[key] || '';
     const value = valueOf(row, key);
+    if (key === 'status') {
+      return (
+        <td key={key} className={`px-3 py-2 ${width}`}>
+          {canEdit ? (
+            <select
+              value={value}
+              onChange={e => setEdit(row.po_id, { status: e.target.value })}
+              onKeyDown={onKey}
+              aria-label={`Status of ${row.po_id}`}
+              className={cellCls}
+            >
+              {STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
+            </select>
+          ) : (
+            <Badge color={STATUS_COLORS[row.status]}>{row.status}</Badge>
+          )}
+        </td>
+      );
+    }
     if (!canEdit) {
       return (
         <td key={key} className={`px-3 py-2 text-gray-700 whitespace-nowrap ${MONO_FIELDS.includes(key) ? 'font-mono' : ''}`}>
@@ -269,11 +309,12 @@ export default function BalajiBuiltyList() {
       <td key={key} className={`px-3 py-2 ${width}`}>
         <input
           type={DATE_FIELDS.includes(key) ? 'date' : 'text'}
+          inputMode={key === 'qty' ? 'numeric' : undefined}
           value={value}
           onChange={e => setEdit(row.po_id, { [key]: e.target.value })}
           onKeyDown={onKey}
           placeholder="—"
-          className={`${cellCls} ${MONO_FIELDS.includes(key) ? 'font-mono' : ''}`}
+          className={`${cellCls} ${MONO_FIELDS.includes(key) ? 'font-mono' : ''} ${key === 'qty' ? 'text-right' : ''}`}
         />
       </td>
     );
@@ -302,7 +343,7 @@ export default function BalajiBuiltyList() {
       </div>
 
       <div className="bg-white border border-gray-200 rounded-xl p-4 mb-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div>
             <label className="block text-xs font-medium text-gray-600 mb-1">Order Date From</label>
             <input type="date" value={filters.po_date_from} onChange={e => setFilter('po_date_from', e.target.value)} className={inputCls} />
@@ -326,6 +367,13 @@ export default function BalajiBuiltyList() {
               {options.couriers.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
           </div>
+          <div>
+            <label htmlFor="balaji-status" className="block text-xs font-medium text-gray-600 mb-1">Status</label>
+            <select id="balaji-status" value={filters.status} onChange={e => setFilter('status', e.target.value)} className={inputCls}>
+              {STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
+              <option value="All">All</option>
+            </select>
+          </div>
         </div>
         <div className="flex justify-end gap-2 mt-3">
           <Button variant="ghost" onClick={clearFilters}>Clear</Button>
@@ -347,7 +395,7 @@ export default function BalajiBuiltyList() {
                     </button>
                   </th>
                 ))}
-                <th className="px-3 py-3 w-24 bg-gray-50" />
+                <th className={`px-3 py-3 w-24 bg-gray-50 ${PINNED}`} />
               </tr>
             </thead>
             <tbody>
@@ -363,14 +411,14 @@ export default function BalajiBuiltyList() {
                 const dirty = isDirty(row);
                 const onKey = onCellKeyDown(row.po_id);
                 return (
-                  <tr key={row.po_id} className={`border-b border-gray-100 ${dirty ? DIRTY_ROW : 'hover:bg-gray-50'}`}>
+                  <tr key={row.po_id} className={`group border-b border-gray-100 ${dirty ? DIRTY_ROW : 'hover:bg-gray-50'}`}>
                     <td className="px-3 py-2 font-mono text-gray-700 whitespace-nowrap">{row.po_id}</td>
                     {SHOWN_FIELDS.map(key => renderCell(row, key, onKey))}
                     <td className="px-3 py-2 whitespace-nowrap">
                       <div className="text-gray-700">{row.updated_by_name || '—'}</div>
                       <div className="text-xs text-gray-400">{formatDateTime(row.updated_at)}</div>
                     </td>
-                    <td className="px-3 py-2 whitespace-nowrap">
+                    <td className={`px-3 py-2 whitespace-nowrap ${PINNED} ${dirty ? 'bg-amber-50' : 'bg-white group-hover:bg-gray-50'}`}>
                       <div className="flex items-center gap-1">
                         {canEdit && dirty && (
                           <>
@@ -393,7 +441,14 @@ export default function BalajiBuiltyList() {
                             </button>
                           </>
                         )}
-                        <HistoryButton entityType="balaji_builty" entityId={row.po_id} title={`History — ${row.po_id}`} />
+                        <button
+                          type="button"
+                          onClick={() => setHistoryId(row.po_id)}
+                          title="View change history"
+                          className="p-1.5 rounded text-gray-500 hover:bg-gray-100"
+                        >
+                          <History size={14} />
+                        </button>
                         {canEdit && (
                           <button
                             type="button"
@@ -413,7 +468,7 @@ export default function BalajiBuiltyList() {
           </table>
           {!loading && items.length === 0 && (
             <p className="text-center text-gray-400 py-8">
-              {allCount === 0
+              {!anyEntries
                 ? 'No entries yet — use Add entry to create the first one'
                 : 'No entries match the current filters'}
             </p>
@@ -435,6 +490,16 @@ export default function BalajiBuiltyList() {
           onSaved={() => { setAdding(false); refreshAll(); }}
         />
       )}
+
+      {/* Page level, not a HistoryButton in the row: a window drawn inside a
+          pinned cell would sit under the other rows' pinned cells. */}
+      <HistoryDrawer
+        open={!!historyId}
+        onClose={() => setHistoryId(null)}
+        entityType="balaji_builty"
+        entityId={historyId}
+        title={`History — ${historyId}`}
+      />
 
       <ConfirmDialog
         isOpen={!!confirmDelete}

@@ -1,8 +1,10 @@
 import { describe, test, expect } from 'vitest';
-import { entryFieldsError, emptyEntry, FIELDS, TEXT_MAX, BILL_NO_RE } from '../balajiBuilty';
+import {
+  entryFieldsError, emptyEntry, FIELDS, SHOWN_FIELDS, FORM_FIELDS, STATUSES, TEXT_MAX, BILL_NO_RE,
+} from '../balajiBuilty';
 
-// Twin of backend/src/services/balajiBuilty.service.js (migration 108). The
-// messages are the server's, verbatim -- tests/balajiBuilty.test.js asserts
+// Twin of backend/src/services/balajiBuilty.service.js (migrations 108, 117).
+// The messages are the server's, verbatim -- tests/balajiBuilty.test.js asserts
 // the same strings, case for case.
 describe('entryFieldsError', () => {
   test.each([
@@ -14,8 +16,10 @@ describe('entryFieldsError', () => {
     [{ vendor: 'V', city: 'x'.repeat(201) }, 'City must be at most 200 characters'],
     [{ vendor: 'V', bill_no: 'BN 1' }, 'Bill no may contain only letters, digits, dashes and slashes'],
     [{ vendor: 'V', bill_no: 'BN-1' }, 'Bill date is required when setting a bill no'],
-    // Column order: Order Date is reported before Vendor.
+    [{ vendor: 'V', status: 'Done' }, 'Status must be Open or Closed'],
+    // Column order: Order Date and Quantity are reported before Vendor.
     [{ po_date: 'bad' }, 'Order Date is not a valid date'],
+    [{ qty: 'bad' }, 'Quantity must be a whole number, 0 or more'],
   ])('%j -> %s', (body, message) => {
     expect(entryFieldsError(body)).toBe(message);
   });
@@ -32,10 +36,19 @@ describe('entryFieldsError', () => {
 
   test('constants match the server', () => {
     expect(FIELDS).toEqual([
-      'po_date', 'vendor', 'party_name', 'vendor_po_id', 'qty', 'city',
-      'expiry_date', 'dispatch_date', 'courier', 'tracking_id', 'bill_no', 'bill_date',
+      'po_date', 'qty', 'vendor', 'party_name', 'vendor_po_id', 'city',
+      'expiry_date', 'dispatch_date', 'courier', 'tracking_id', 'bill_no', 'bill_date', 'status',
     ]);
+    expect(STATUSES).toEqual(['Open', 'Closed']);
     expect(TEXT_MAX).toBe(200);
     expect(BILL_NO_RE.test('607/RM/26-27')).toBe(true);
+  });
+
+  test('the grid shows Quantity before Vendor and Status last; the add form has no Status', () => {
+    expect(SHOWN_FIELDS).toEqual([
+      'po_date', 'qty', 'vendor', 'city', 'dispatch_date', 'courier', 'tracking_id', 'bill_no', 'bill_date', 'status',
+    ]);
+    expect(FORM_FIELDS).toEqual(SHOWN_FIELDS.slice(0, -1));
+    expect(Object.keys(emptyEntry())).toEqual(FORM_FIELDS);
   });
 });

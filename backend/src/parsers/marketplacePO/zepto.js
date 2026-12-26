@@ -1,6 +1,7 @@
 const pdf = require('pdf-parse');
 const { parseIndianDate } = require('./dates');
 const { extractShipToParty, companyAfterShipping } = require('./address');
+const { gstFromParts } = require('./rates');
 
 function fieldByLine(lines, label) {
   const re = new RegExp('^\\s*' + label + '\\s*:\\s*(.+)$', 'i');
@@ -19,8 +20,8 @@ function fieldByLine(lines, label) {
 //   <CESS_rate(2dec)>%<CESS_amt(2dec)>
 //   <AddCess(2dec)><Total(2dec)>
 // Qty length varies (1–4 digits in observed specimens). Pick the split where
-// qty * unitBase ≈ taxable. Returns { qty, ean } — the EAN (group 2) is used as
-// the Zepto line identifier; previously it was matched but discarded.
+// qty * unitBase ≈ taxable. Returns { qty, ean, rate, gst_pct } — the EAN
+// (group 2) is used as the Zepto line identifier; previously it was matched but discarded.
 function parseQtyFromBlob(blob) {
   const D = '\\d+\\.\\d{2}';
   for (let qLen = 1; qLen <= 5; qLen++) {
@@ -35,7 +36,7 @@ function parseQtyFromBlob(blob) {
     const unitBase = parseFloat(m[5]);
     const taxable = parseFloat(m[6]);
     if (qty > 0 && Math.abs(qty * unitBase - taxable) / Math.max(taxable, 1) < 0.005) {
-      return { qty, ean: m[2] };
+      return { qty, ean: m[2], rate: unitBase, gst_pct: gstFromParts(m[7], m[9], m[11], m[13]) };
     }
   }
   return null;
@@ -114,6 +115,8 @@ async function parseZepto(buffer) {
         item_code: parsed.ean,
         item_desc: item_code ? `material:${item_code}` : '',
         qty: parsed.qty,
+        rate: parsed.rate,
+        gst_pct: parsed.gst_pct,
       });
     }
     expectedSr++;

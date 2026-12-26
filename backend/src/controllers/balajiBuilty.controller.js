@@ -1,6 +1,6 @@
 const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
-const { FIELDS, entryFieldsError, normEntry } = require('../services/balajiBuilty.service');
+const { FIELDS, STATUSES, DEFAULT_STATUS, entryFieldsError, normEntry } = require('../services/balajiBuilty.service');
 const { buildPagination, buildOrderBy } = require('./marketplacePO.controller');
 
 // Balaji Builty (migration 108): a hand-kept builty sheet. The columns match
@@ -30,23 +30,25 @@ const SORT_COLUMNS = {
   tracking_id:   'b.tracking_id',
   bill_no:       'b.bill_no',
   bill_date:     'b.bill_date',
+  status:        'b.status',
   updated_at:    'b.updated_at',
 };
 
 const SELECT = `
   SELECT b.po_id, b.po_date, b.vendor, b.party_name, b.vendor_po_id, b.qty, b.city,
          b.expiry_date, b.dispatch_date, b.courier, b.tracking_id, b.bill_no, b.bill_date,
-         b.created_at, b.updated_at, ub.name AS updated_by_name
+         b.status, b.created_at, b.updated_at, ub.name AS updated_by_name
     FROM balaji_builty b
     LEFT JOIN users ub ON ub.id = b.updated_by`;
 
-// The filters every tab shares: Order Date range, City, Courier. Vendor is the
-// tab, added by the caller.
+// The filters every tab shares: Order Date range, City, Courier, Status. Vendor
+// is the tab, added by the caller.
 //
 // An entry with NO Order Date matches any date range. Order Date is typed by
 // hand and may be left blank, and the page opens on a date range (Builty's two
 // months), so an undated entry would otherwise vanish the moment it is saved.
-// Courier 'unassigned' means none typed, as on Builty.
+// Courier 'unassigned' means none typed, as on Builty. Status is Open or Closed:
+// 'All', or none sent, means both.
 function sharedFilters(q) {
   const conditions = ['b.deleted_at IS NULL'];
   const args = [];
@@ -58,6 +60,7 @@ function sharedFilters(q) {
   } else if (q.courier) {
     conditions.push('b.courier = ? COLLATE NOCASE'); args.push(String(q.courier));
   }
+  if (STATUSES.includes(q.status)) { conditions.push('b.status = ?'); args.push(q.status); }
   return { conditions, args };
 }
 
@@ -165,7 +168,9 @@ async function getRow(client, poId) {
 
 async function create(req, res, next) {
   try {
-    const values = { ...Object.fromEntries(FIELDS.map((f) => [f, null])), ...normEntry(req.body) };
+    const values = {
+      ...Object.fromEntries(FIELDS.map((f) => [f, null])), status: DEFAULT_STATUS, ...normEntry(req.body),
+    };
     const err = entryFieldsError(values);
     if (err) return res.status(400).json({ message: err });
 

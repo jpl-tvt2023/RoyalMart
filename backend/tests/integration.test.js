@@ -221,7 +221,7 @@ describe('GET /api/integration/refs/:resource', () => {
     const res = await S(request(app).get('/api/integration/refs/lines')).query({ page_size: 5000 });
     expect(res.status).toBe(200);
     expect(res.body.page_size).toBe(1000);
-    expect(Object.keys(res.body.rows[0])).toEqual(['po_id', 'line_no', 'item_code', 'qty', 'sku_code']);
+    expect(Object.keys(res.body.rows[0])).toEqual(['po_id', 'line_no', 'item_code', 'qty', 'sku_code', 'rate', 'gst_pct']);
   });
 
   test('every reference RAMS reads is served, and nothing else', async () => {
