@@ -17,8 +17,9 @@ import { listOutboundPOs, getOutboundPOItemNameCounts, deleteOutboundPO, restore
 import { listOutboundVendors } from '../../api/outboundVendors.api';
 import { listOutboundProducts } from '../../api/outboundProducts.api';
 import { FLAG_META, FLAG_FILTER_OPTIONS, flagLabel } from '../../utils/outboundPOFlags';
-import { formatDateTime } from '../../utils/formatters';
+import { formatDateTime, round3 } from '../../utils/formatters';
 import { cmpText } from '../../utils/sort';
+import { outstandingOf } from './receiptFields';
 
 // One row per PO line, matching the on-screen sub-rows. `columns` is
 // [{ key, header }]; values come straight off the flattened row.
@@ -120,8 +121,6 @@ const EXPORT_COLUMNS = [
   { key: 'updated_at', header: 'last_updated_at' },
 ];
 
-const pending = (l) => Math.max(0, l.qty - l.received - l.short);
-
 export default function OutboundPOList() {
   const canEdit = useRBAC().canEditPage(PAGE.OUTBOUND_POS);
   const navigate = useNavigate();
@@ -163,8 +162,8 @@ export default function OutboundPOList() {
         return po.lines.map(l => ({
           ...base,
           category: l.category, item_name: l.item_name, variant: l.variant || '',
-          qty: l.qty, unit_metric: l.unit_metric || '', rate: l.rate,
-          received: l.received, pending: pending(l), short: l.short,
+          qty: round3(l.qty), unit_metric: l.unit_metric || '', rate: round3(l.rate),
+          received: round3(l.received), pending: outstandingOf(l), short: round3(l.short),
         }));
       });
       downloadRows('outbound-purchase-orders', EXPORT_COLUMNS, exportRows);
@@ -475,12 +474,12 @@ export default function OutboundPOList() {
                         <td className="px-3 py-2 text-gray-700"><div className={`${WRAP_CELL} max-w-[8rem]`}>{l.category}</div></td>
                         <td className="px-3 py-2 text-gray-700"><div className={`${WRAP_CELL} max-w-[9rem]`}>{l.item_name}</div></td>
                         <td className="px-3 py-2 text-gray-600"><div className={`${WRAP_CELL} max-w-[7rem]`}>{l.variant || '—'}</div></td>
-                        <td className="px-3 py-2 text-gray-700">{l.qty}</td>
+                        <td className="px-3 py-2 text-gray-700">{round3(l.qty)}</td>
                         <td className="px-3 py-2 text-gray-600">{l.unit_metric || '—'}</td>
-                        <td className={`px-3 py-2 ${(l.flags || []).includes('rate_mismatch') ? 'text-red-600 font-medium' : 'text-gray-700'}`}>{l.rate}</td>
-                        <td className="px-3 py-2 text-gray-700">{l.received}</td>
-                        <td className="px-3 py-2 text-gray-700">{l.short}</td>
-                        <td className={`px-3 py-2 font-medium ${pending(l) > 0 ? 'text-amber-700' : 'text-gray-800'}`}>{pending(l)}</td>
+                        <td className={`px-3 py-2 ${(l.flags || []).includes('rate_mismatch') ? 'text-red-600 font-medium' : 'text-gray-700'}`}>{round3(l.rate)}</td>
+                        <td className="px-3 py-2 text-gray-700">{round3(l.received)}</td>
+                        <td className="px-3 py-2 text-gray-700">{round3(l.short)}</td>
+                        <td className={`px-3 py-2 font-medium ${outstandingOf(l) > 0 ? 'text-amber-700' : 'text-gray-800'}`}>{outstandingOf(l)}</td>
                       </>
                     ) : (
                       <td colSpan={ARTICLE_COLUMNS.length} className="px-3 py-2 text-xs text-gray-400">—</td>

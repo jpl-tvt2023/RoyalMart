@@ -573,7 +573,7 @@ const gradeSum = (src) => Math.round(
 ) / 100;
 
 // What is still due on a line: ordered, less what has arrived, less what has
-// been written off as never coming. Twin of pendingOf on the detail page, and
+// been written off as never coming. Twin of outstandingOf in receiptFields.js, and
 // the number the receipt form measures its Qty difference against.
 const outstandingOf = (line, received) =>
   Math.max(0, Number(line.qty) - Number(received || 0) - Number(line.short || 0));

@@ -21,7 +21,7 @@ import {
 import { ROLES } from '../../utils/roles';
 import { FLAG_META } from '../../utils/outboundPOFlags';
 import { isValidDateString } from '../../utils/dateValidation';
-import { formatDateTime } from '../../utils/formatters';
+import { formatDateTime, round3 } from '../../utils/formatters';
 import { gradesOf, fmtRate } from '../../utils/stitching';
 import { NOT_POC_SUFFIX } from '../../utils/checkers';
 import ReceiptModal from './ReceiptModal';
@@ -30,7 +30,7 @@ import PoBillsPanel from './PoBillsPanel';
 // The line-shape contract lives with the receipt rules, not here, so one test
 // can hold this page and ReceiptModal to the same set of fields. Dropping one
 // silently suppressed the modal's fabric fields once already.
-import { emptyLine, mapKey, mapLabel, toLineState, receiptTakesChecker } from './receiptFields';
+import { emptyLine, mapKey, mapLabel, toLineState, receiptTakesChecker, outstandingOf } from './receiptFields';
 
 const STATUS_COLORS = { Open: 'blue', 'Partially Received': 'yellow', Closed: 'green', Deleted: 'gray' };
 
@@ -194,7 +194,6 @@ export default function OutboundPODetail() {
     };
   }, [activeLines]);
 
-  const pendingOf = (l) => Math.max(0, Number(l.qty) - Number(l.received || 0) - Number(l.short || 0));
   const liveStatus = isNew ? 'Open' : (po.status === 'Deleted' ? 'Deleted' : deriveStatus(activeLines));
   const readOnly = po.status === 'Deleted' || !canEdit;
 
@@ -226,7 +225,7 @@ export default function OutboundPODetail() {
     setDownloading(true);
     try {
       const companyName = companies.find(c => c.id === Number(po.company_id))?.name || '';
-      const totalQty = activeLines.reduce((s, l) => s + Number(l.qty || 0), 0);
+      const totalQty = round3(activeLines.reduce((s, l) => s + Number(l.qty || 0), 0));
 
       const dataRows = activeLines.map((l, idx) => [
         idx + 1, l.category, l.item_name, l.variant || '', l.qty, l.unit_metric || '', l.rate,
@@ -608,8 +607,8 @@ export default function OutboundPODetail() {
                               <>
                                 {rIdx === 0 && (
                                   <>
-                                    <td rowSpan={rowCount} className={`${tdCls} font-semibold align-top border-l-2 border-gray-200 ${pendingOf(l) > 0 ? 'text-amber-700' : 'text-gray-700'}`}>
-                                      {l.deleted_at ? '—' : pendingOf(l)}
+                                    <td rowSpan={rowCount} className={`${tdCls} font-semibold align-top border-l-2 border-gray-200 ${outstandingOf(l) > 0 ? 'text-amber-700' : 'text-gray-700'}`}>
+                                      {l.deleted_at ? '—' : outstandingOf(l)}
                                     </td>
                                     <td rowSpan={rowCount} className={`${tdCls} align-top`}>
                                       {l.deleted_at ? <Badge color="gray">Deleted</Badge> : <Badge color={STATUS_COLORS[status] || 'gray'}>{status}</Badge>}
@@ -625,12 +624,12 @@ export default function OutboundPODetail() {
                                       <div className="flex items-center gap-1">
                                         <input
                                           type="number" min={0} step="0.01"
-                                          value={shortDrafts[l._key] ?? l.short}
+                                          value={shortDrafts[l._key] ?? round3(l.short)}
                                           onChange={e => setShortDrafts(d => ({ ...d, [l._key]: e.target.value }))}
                                           disabled={readOnly || !!l.deleted_at}
                                           className={cellCls}
                                         />
-                                        {shortDrafts[l._key] !== undefined && Number(shortDrafts[l._key]) !== l.short && (
+                                        {shortDrafts[l._key] !== undefined && Number(shortDrafts[l._key]) !== round3(l.short) && (
                                           <button type="button" onClick={() => saveShort(l)} disabled={savingShortKey === l._key} title="Save Short" className="p-1 rounded hover:bg-green-50 text-green-600 disabled:opacity-40">
                                             <Save size={13} />
                                           </button>
