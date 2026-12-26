@@ -4,12 +4,12 @@ import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import PartyNameInput from '../../components/ui/PartyNameInput';
 import { createBalajiBuilty } from '../../api/balajiBuilty.api';
-import { SHOWN_FIELDS, LABELS, DATE_FIELDS, SUGGESTIONS, MONO_FIELDS, entryFieldsError, emptyEntry } from '../../utils/balajiBuilty';
+import { FORM_FIELDS, LABELS, DATE_FIELDS, SUGGESTIONS, MONO_FIELDS, entryFieldsError, emptyEntry } from '../../utils/balajiBuilty';
 
 // Add a Balaji Builty entry. Every field is typed by hand, in the grid's column
 // order; the id (P001, P002 ...) is assigned by the server on save. Vendor,
 // City and Courier suggest values used before, but take any text. Order Date
-// always starts on today.
+// always starts on today, and the entry is saved as Open.
 
 const inputCls = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30';
 
@@ -49,7 +49,7 @@ export default function BalajiBuiltyFormModal({ options, onClose, onSaved }) {
     <Modal isOpen onClose={onClose} title="Add Balaji Builty entry" size="lg">
       <form onSubmit={save} className="space-y-4" noValidate>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {SHOWN_FIELDS.map((key) => (
+          {FORM_FIELDS.map((key) => (
             <label key={key} className="block">
               <span className="block text-xs font-medium text-gray-600 mb-1">
                 {LABELS[key]}{key === 'vendor' && <span className="text-[#c1121f]"> *</span>}
@@ -65,6 +65,7 @@ export default function BalajiBuiltyFormModal({ options, onClose, onSaved }) {
               ) : (
                 <input
                   type={DATE_FIELDS.includes(key) ? 'date' : 'text'}
+                  inputMode={key === 'qty' ? 'numeric' : undefined}
                   value={value[key]}
                   onChange={(e) => set(key, e.target.value)}
                   className={`${inputCls} ${MONO_FIELDS.includes(key) ? 'font-mono' : ''}`}

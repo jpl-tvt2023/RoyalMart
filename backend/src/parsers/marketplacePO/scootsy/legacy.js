@@ -2,6 +2,7 @@ const pdf = require('pdf-parse');
 const { parseIndianDate } = require('../dates');
 const { extractShipToParty, companyAfterShipping } = require('../address');
 const { fieldByLabel, NUMERIC_LINE_RE } = require('./shared');
+const { gstFromParts } = require('../rates');
 
 // Legacy Scootsy layout. A row's numeric tail (concatenated across however many
 // pdf-parse lines):
@@ -11,8 +12,9 @@ const { fieldByLabel, NUMERIC_LINE_RE } = require('./shared');
 //   <IGST_rate(2dec)><IGST_amt(2dec)>
 //   <CESS_rate(2dec)><CESS_amt(2dec)>
 //   <AddCess(2dec)><Total(2dec)>
-// Pick the qty length where qty * unitBase ≈ taxable.
-function parseQtyFromBlob(blob) {
+// Pick the qty length where qty * unitBase ≈ taxable. Returns { qty, rate,
+// gst_pct }, or null.
+function parseRowFromBlob(blob) {
   const D2 = '\\d+\\.\\d{2}';
   const D3 = '\\d+\\.\\d{3}';
   for (let qLen = 1; qLen <= 5; qLen++) {
@@ -26,7 +28,9 @@ function parseQtyFromBlob(blob) {
     const qty = parseInt(m[2], 10);
     const unitBase = parseFloat(m[4]);
     const taxable = parseFloat(m[5]);
-    if (qty > 0 && Math.abs(qty * unitBase - taxable) / Math.max(taxable, 1) < 0.005) return qty;
+    if (qty > 0 && Math.abs(qty * unitBase - taxable) / Math.max(taxable, 1) < 0.005) {
+      return { qty, rate: unitBase, gst_pct: gstFromParts(m[6], m[8], m[10], m[12]) };
+    }
   }
   return null;
 }
@@ -72,16 +76,16 @@ async function parseScootsyLegacy(buffer) {
 
     // Accumulate consecutive numeric lines and try to parse after each append.
     let blob = '';
-    let qty = null;
+    let row = null;
     while (j < bodyEnd && NUMERIC_LINE_RE.test(flatLines[j])) {
       blob += flatLines[j];
       j++;
-      qty = parseQtyFromBlob(blob);
-      if (qty != null) break;
+      row = parseRowFromBlob(blob);
+      if (row) break;
     }
 
-    if (qty != null && qty > 0) {
-      lines.push({ line_no: expectedSr, item_code, item_desc: '', qty });
+    if (row && row.qty > 0) {
+      lines.push({ line_no: expectedSr, item_code, item_desc: '', ...row });
     }
     expectedSr++;
     i = j;

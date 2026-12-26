@@ -1,6 +1,7 @@
 const pdf = require('pdf-parse');
 const { parseIndianDate } = require('./dates');
 const { extractShipToParty } = require('./address');
+const { gstFromAmounts } = require('./rates');
 
 function fieldByLine(lines, label) {
   for (let i = 0; i < lines.length; i++) {
@@ -93,6 +94,9 @@ async function parseBlinkit(buffer) {
   // qty digits and MRP digits is ambiguous from the string alone (e.g.
   // "208249.00" could be qty=208 + MRP=249.00, or qty=2 + MRP=8249.00),
   // so we enumerate splits and pick the one where qty * landing == total.
+  // Tax and Landing are per unit, and Landing includes the tax. The rate before
+  // tax is Landing taken back by the GST rate, since Landing - Tax would carry
+  // the rounding of Tax to paise.
   const parseQtyTail = (line) => {
     for (const taxDec of [2, 1]) {
       for (let qLen = 1; qLen <= 6; qLen++) {
@@ -102,7 +106,11 @@ async function parseBlinkit(buffer) {
         const landing = parseFloat(m[2]);
         const qty = parseInt(m[3], 10);
         const total = parseFloat(m[5]);
-        if (qty > 0 && Math.abs(qty * landing - total) < 0.01) return qty;
+        if (qty > 0 && Math.abs(qty * landing - total) < 0.01) {
+          const tax = parseFloat(m[1]);
+          const gst_pct = gstFromAmounts(tax, landing - tax);
+          return { qty, rate: gst_pct == null ? null : landing / (1 + gst_pct / 100), gst_pct };
+        }
       }
     }
     return null;
@@ -141,17 +149,17 @@ async function parseBlinkit(buffer) {
       }
     }
 
-    let qty = null;
+    let row = null;
     while (j < end) {
       if (QTY_TAIL_SHAPE.test(flat[j])) {
-        qty = parseQtyTail(flat[j]);
+        row = parseQtyTail(flat[j]);
         j++;
         break;
       }
       j++;
     }
-    if (qty != null && qty > 0) {
-      lines.push({ line_no: expectedSr, item_code, item_desc: '', qty });
+    if (row && row.qty > 0) {
+      lines.push({ line_no: expectedSr, item_code, item_desc: '', ...row });
     }
     expectedSr++;
     i = j;

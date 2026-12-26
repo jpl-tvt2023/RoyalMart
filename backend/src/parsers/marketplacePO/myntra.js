@@ -1,5 +1,6 @@
 const XLSX = require('xlsx');
 const { parseIndianDate } = require('./dates');
+const { gstFromParts } = require('./rates');
 
 // Myntra (xlsx). Not a classic PO document: one sheet, one header row, then a
 // row per SKU, with columns such as
@@ -14,9 +15,10 @@ const { parseIndianDate } = require('./dates');
 //   Slot Date    -> appointment_date (the delivery slot at Myntra's warehouse)
 //   SKU Code     -> item_code, a Myntra-side code mapped under Vendor Codes
 //   Quantity     -> qty, summed when one SKU spans several cartons
-// The invoice number, prices, GST and cartons are not kept -- Bill No arrives
-// on the Builty page or from RAMS, and ROMS holds no financial data. Unit Price
-// and Total Cost are read only to cross-check each row (see below).
+//   Unit Price   -> rate, and the CGST + SGST + IGST rates -> gst_pct. Kept for
+//                   RAMS only and never displayed (rates.js, migration 116)
+// The invoice number and cartons are not kept -- Bill No arrives on the Builty
+// page or from RAMS. Total Cost is read only to cross-check each row (below).
 //
 // Columns are found by header LABEL, not position, and the "(yyyy-MM-dd)"
 // suffixes are not required, so a reordered or relabelled export still parses.
@@ -31,6 +33,9 @@ const COLUMNS = {
   slotDate: /^slot date/i,
   unitPrice: /^unit price/i,
   totalExTax: /^total cost excluding/i,
+  cgst: /^cgst rate/i,
+  sgst: /^sgst rate/i,
+  igst: /^igst rate/i,
 };
 
 // A row-level cross-check: Quantity x Unit Price must come to the Total Cost
@@ -109,8 +114,15 @@ async function parseMyntra(buffer) {
     invoiceDates.push(cellDate(at('invoiceDate')));
     slotDates.push(cellDate(at('slotDate')));
 
-    if (bySku.has(sku)) bySku.get(sku).qty += qty;
-    else bySku.set(sku, { item_code: sku, item_desc: '', qty });
+    const rate = Number.isFinite(price) ? price : null;
+    const gst_pct = gstFromParts(...['cgst', 'sgst', 'igst'].map(k => cellText(at(k))));
+    const seen = bySku.get(sku);
+    if (seen) {
+      // One SKU over several cartons: the rate is the average over its pieces.
+      seen.rate = seen.rate == null || rate == null ? null : (seen.rate * seen.qty + rate * qty) / (seen.qty + qty);
+      if (seen.gst_pct !== gst_pct) seen.gst_pct = null;
+      seen.qty += qty;
+    } else bySku.set(sku, { item_code: sku, item_desc: '', qty, rate, gst_pct });
   }
 
   if (barcodes.size === 0) throw new Error('Could not find the PO Barcode in the Myntra sheet');

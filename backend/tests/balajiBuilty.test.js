@@ -6,7 +6,7 @@ const { entryFieldsError, FIELDS } = require('../src/services/balajiBuilty.servi
 // Migration 108: Balaji Builty, the Builty sheet kept by hand. Every field is
 // typed, ids are P001, P002 ... (never reused), Vendor is the one required
 // field and the page's tabs are its distinct vendors, and Bill no is unique
-// among live Balaji entries only.
+// among live Balaji entries only. Migration 117: every entry is Open or Closed.
 
 let token;
 const A = (r) => r.set('Authorization', `Bearer ${token}`);
@@ -82,8 +82,10 @@ describe('Field rules', () => {
     [{ vendor: 'V', city: 'x'.repeat(201) }, 'City must be at most 200 characters'],
     [{ vendor: 'V', bill_no: 'BN 1' }, 'Bill no may contain only letters, digits, dashes and slashes'],
     [{ vendor: 'V', bill_no: 'BN-1' }, 'Bill date is required when setting a bill no'],
-    // Column order: Order Date is reported before Vendor.
+    [{ vendor: 'V', status: 'Done' }, 'Status must be Open or Closed'],
+    // Column order: Order Date and Quantity are reported before Vendor.
     [{ po_date: 'bad' }, 'Order Date is not a valid date'],
+    [{ qty: 'bad' }, 'Quantity must be a whole number, 0 or more'],
   ])('%j -> %s', async (body, message) => {
     const res = await add(body);
     expect(res.status).toBe(400);
@@ -93,8 +95,8 @@ describe('Field rules', () => {
 
   test('FIELDS is the grid order', () => {
     expect(FIELDS).toEqual([
-      'po_date', 'vendor', 'party_name', 'vendor_po_id', 'qty', 'city',
-      'expiry_date', 'dispatch_date', 'courier', 'tracking_id', 'bill_no', 'bill_date',
+      'po_date', 'qty', 'vendor', 'party_name', 'vendor_po_id', 'city',
+      'expiry_date', 'dispatch_date', 'courier', 'tracking_id', 'bill_no', 'bill_date', 'status',
     ]);
   });
 });
@@ -211,6 +213,61 @@ describe('List and tabs', () => {
     expect(res.body.vendors.map(v => v.toLowerCase())).toEqual(['alpha', 'zeta']);
     expect(res.body.cities).toEqual(['Mumbai', 'Pune']);
     expect(res.body.couriers).toEqual(['Blue Dart', 'Delhivery']);
+  });
+});
+
+describe('Status', () => {
+  const statuses = async (query) => (await list(query)).body.rows.map(r => [r.po_id, r.status]);
+
+  test('a new entry is Open, whether or not one is sent', async () => {
+    expect((await add({ vendor: 'V' })).body.status).toBe('Open');
+    expect((await add({ vendor: 'V', status: '' })).body.status).toBe('Open');
+    expect((await add({ vendor: 'V', status: 'Closed' })).body.status).toBe('Closed');
+    // A row that never named the column, as every row before 117 did.
+    await db.execute("INSERT INTO balaji_builty (po_id, vendor) VALUES ('P900', 'V')");
+    expect(await statuses({ status: 'Open' })).toContainEqual(['P900', 'Open']);
+  });
+
+  test('closing needs nothing else filled in, and closing and reopening are in History', async () => {
+    const { body: created } = await add({ vendor: 'V' });
+    const closed = await edit(created.po_id, { status: 'Closed' });
+    expect(closed.status).toBe(200);
+    expect(closed.body.status).toBe('Closed');
+    // An edit that does not name Status leaves it alone.
+    expect((await edit(created.po_id, { city: 'Pune' })).body.status).toBe('Closed');
+    expect((await edit(created.po_id, { status: 'Open' })).body.status).toBe('Open');
+
+    const history = await A(request(app).get('/api/audit-logs')).query({ entity_type: 'balaji_builty', entity_id: created.po_id });
+    expect(history.body.map(h => h.changes)).toEqual([
+      [{ field: 'status', old: 'Closed', new: 'Open' }],
+      [{ field: 'city', old: null, new: 'Pune' }],
+      [{ field: 'status', old: 'Open', new: 'Closed' }],
+      expect.arrayContaining([{ field: 'status', old: null, new: 'Open' }]),
+    ]);
+  });
+
+  test('a bad status is refused, and a blank one is Open rather than nothing', async () => {
+    const { body: created } = await add({ vendor: 'V', status: 'Closed' });
+    const bad = await edit(created.po_id, { status: 'Done' });
+    expect(bad.status).toBe(400);
+    expect(bad.body.message).toBe('Status must be Open or Closed');
+    expect((await edit(created.po_id, { status: '' })).body.status).toBe('Open');
+  });
+
+  test('the filter: Open, Closed, and All or none for both, on the list and the counts', async () => {
+    await add({ vendor: 'Alpha' });
+    await add({ vendor: 'Beta', status: 'Closed' });
+    await add({ vendor: 'Beta' });
+    expect(await statuses({ status: 'Open' })).toEqual([['P003', 'Open'], ['P001', 'Open']]);
+    expect(await statuses({ status: 'Closed' })).toEqual([['P002', 'Closed']]);
+    expect(await statuses({ status: 'All' })).toHaveLength(3);
+    expect(await statuses({})).toHaveLength(3);
+    expect(await statuses({ sort_by: 'status', sort_dir: 'asc' })).toEqual([['P002', 'Closed'], ['P003', 'Open'], ['P001', 'Open']]);
+
+    expect((await tabs({ status: 'Open' })).body.all).toBe(2);
+    expect((await tabs({ status: 'All' })).body.all).toBe(3);
+    // Vendors stay listed at 0, which is how the page tells "none match" from "none yet".
+    expect((await tabs({ status: 'Closed' })).body).toEqual({ all: 1, vendors: [{ vendor: 'Alpha', count: 0 }, { vendor: 'Beta', count: 1 }] });
   });
 });
 

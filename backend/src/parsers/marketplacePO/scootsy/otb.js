@@ -2,6 +2,7 @@ const pdf = require('pdf-parse');
 const { parseIndianDate } = require('../dates');
 const { extractShipToParty, companyAfterShipping } = require('../address');
 const { fieldByLabel } = require('./shared');
+const { gstFromParts } = require('../rates');
 
 // New Scootsy "OTB" layout (CREATE_OTB_PURCHASE_ORDER). Same column set as the
 // legacy layout, but the Unit Base Cost has a VARIABLE number of decimals
@@ -29,7 +30,7 @@ function parseRowFromBlob(blob) {
       const unitBase = parseFloat(m[4]);
       const taxable = parseFloat(m[5]);
       if (qty > 0 && Math.abs(qty * unitBase - taxable) / Math.max(taxable, 1) < 0.005) {
-        return { qty };
+        return { qty, rate: unitBase, gst_pct: gstFromParts(m[6], m[8], m[10], m[12]) };
       }
     }
   }
@@ -142,6 +143,8 @@ async function parseScootsyOtb(buffer) {
         item_code,
         item_desc: descParts.join(' ').replace(/\s+/g, ' ').trim(),
         qty: row.qty,
+        rate: row.rate,
+        gst_pct: row.gst_pct,
       });
     }
     expectedSr++;

@@ -1,6 +1,7 @@
 const db = require('../config/db');
 const { logAction, diffFields } = require('../services/auditLog.service');
 const { parse, hasParser } = require('../parsers/marketplacePO');
+const { storedRate } = require('../parsers/marketplacePO/rates');
 const { isValidDateString } = require('../utils/dateValidation');
 
 const VALID_STATUSES = ['Open', 'Closed'];
@@ -332,10 +333,11 @@ async function create(req, res, next) {
       await tx.execute({ sql: 'DELETE FROM marketplace_po_lines WHERE po_id = ?', args: [poId] });
       for (let idx = 0; idx < lines.length; idx++) {
         const ln = lines[idx];
+        // The rate and GST % the file printed, for RAMS only (migration 116).
         await tx.execute({
-          sql: `INSERT INTO marketplace_po_lines (po_id, line_no, item_code, item_desc, qty)
-                VALUES (?, ?, ?, ?, ?)`,
-          args: [poId, Number(ln.line_no) || idx + 1, String(ln.item_code).trim(), ln.item_desc || null, Math.trunc(Number(ln.qty))],
+          sql: `INSERT INTO marketplace_po_lines (po_id, line_no, item_code, item_desc, qty, rate, gst_pct)
+                VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          args: [poId, Number(ln.line_no) || idx + 1, String(ln.item_code).trim(), ln.item_desc || null, Math.trunc(Number(ln.qty)), storedRate(ln.rate), storedRate(ln.gst_pct)],
         });
       }
 
@@ -437,13 +439,21 @@ async function update(req, res, next) {
           args: [newOnboardedBy, poId],
         });
       }
+      // The page never gets the rates (ROMS doesn't display them, migration 116),
+      // so it can't send them back: each line keeps the one its item code had.
+      const { rows: priced } = await tx.execute({
+        sql: 'SELECT item_code, rate, gst_pct FROM marketplace_po_lines WHERE po_id = ? AND rate IS NOT NULL ORDER BY line_no DESC',
+        args: [poId],
+      });
+      const rateOf = new Map(priced.map(l => [l.item_code, l]));
       await tx.execute({ sql: 'DELETE FROM marketplace_po_lines WHERE po_id = ?', args: [poId] });
       for (let idx = 0; idx < body.lines.length; idx++) {
         const ln = body.lines[idx];
+        const kept = rateOf.get(String(ln.item_code).trim());
         await tx.execute({
-          sql: `INSERT INTO marketplace_po_lines (po_id, line_no, item_code, item_desc, qty)
-                VALUES (?, ?, ?, ?, ?)`,
-          args: [poId, Number(ln.line_no) || idx + 1, String(ln.item_code).trim(), ln.item_desc || null, Math.trunc(Number(ln.qty))],
+          sql: `INSERT INTO marketplace_po_lines (po_id, line_no, item_code, item_desc, qty, rate, gst_pct)
+                VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          args: [poId, Number(ln.line_no) || idx + 1, String(ln.item_code).trim(), ln.item_desc || null, Math.trunc(Number(ln.qty)), kept?.rate ?? null, kept?.gst_pct ?? null],
         });
       }
       const changes = diffFields(existing[0], body, ['vendor_po_id', 'po_date', 'po_expiry_date', 'pickup_date', 'city']);

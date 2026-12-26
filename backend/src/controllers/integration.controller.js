@@ -56,9 +56,11 @@ const REFS = {
     from: 'marketplace_pos',
     order: 'po_id',
   },
-  // The SKU comes the way ROMS maps it: vendor + item code -> product.
+  // The SKU comes the way ROMS maps it: vendor + item code -> product. rate (per
+  // unit, before tax) and gst_pct are what the marketplace PO printed: this is
+  // the only way they leave ROMS, which never displays them (migration 116).
   lines: {
-    select: 'l.po_id, l.line_no, l.item_code, l.qty, pr.sku_code',
+    select: 'l.po_id, l.line_no, l.item_code, l.qty, pr.sku_code, l.rate, l.gst_pct',
     from: `marketplace_po_lines l
            JOIN marketplace_pos p ON p.po_id = l.po_id
            LEFT JOIN product_vendor_codes c ON c.vendor = p.vendor AND c.vendor_item_code = l.item_code
