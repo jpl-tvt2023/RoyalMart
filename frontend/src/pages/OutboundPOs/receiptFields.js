@@ -89,6 +89,21 @@ export function stagePartyOptions(parties, stage, stored = null) {
 // and shows up only as a server rejection the form never warned about.
 export const isStitchingLine = (line) => Number(line?.goes_to_stitching) === 1;
 
+// Whether a receipt was booked WITH A STAGE: a prefix, or straight into Third
+// Party (091). Such a receipt is a Stitching lot for good.
+export const receiptHasStage = (receipt) => receipt?.incoming_prefix_id != null || !!receipt?.direct_stage;
+
+// The line as an EXISTING receipt's rules see it (2026-12-27). The tick decides
+// what a NEW receipt asks for, so `receipt` null (an add) gets the line as it
+// is. An article unticked after its receipts were booked with a stage
+// (Handkerchief in doz, never meant to go through Stitching) keeps those as
+// lots: editing one keeps its stage, party and dozens, not the warehouse form.
+// Twin of STAGED_OR_TICKED_SQL in updateReceipt
+// (backend/src/controllers/outboundPOs.controller.js), keep in step.
+export const lineForReceipt = (line, receipt) => (
+  receipt && !isStitchingLine(line) && receiptHasStage(receipt) ? { ...line, goes_to_stitching: 1 } : line
+);
+
 // What a receipt's unit metric means -- dozen, metre, piece or nothing in
 // particular (umKind) -- read off the receipt's own UM, else the line's.
 export const receiptUmKind = (v, line) => umKind(String(v?.unit_metric ?? '').trim() || line?.unit_metric);

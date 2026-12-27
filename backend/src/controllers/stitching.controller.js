@@ -207,13 +207,15 @@ WITH lots AS (
   -- lot keeps its party as text, the way the party tags already read it.
   LEFT JOIN stitching_parties hp ON hp.name = r.stage_party_name COLLATE NOCASE
   JOIN outbound_po_lines l ON l.id = r.line_id AND l.deleted_at IS NULL
-  -- ONLY WHAT GOES THROUGH STITCHING (the goes_to_stitching tick). Packaging,
-  -- barcodes and corrugated boxes are received and done with -- they travel no
-  -- stage chain, and a lot of corrugated boxes was what made that obvious. The
-  -- tick lives on the product master and is reached through the triple a line
-  -- carries, since a line holds no product id.
-  JOIN outbound_products op ON op.category = l.category AND op.item_name = l.item_name
-    AND op.unit_metric = l.unit_metric AND op.goes_to_stitching = 1
+  -- No goes_to_stitching join (2026-12-27). A RECEIPT BOOKED WITH A STAGE IS A
+  -- LOT -- the WHERE below -- whatever its article's tick says today. The tick
+  -- decides what a NEW receipt asks for: a ticked article's receipt is booked
+  -- with a stage, an unticked one's (packaging, barcodes, corrugated boxes) with
+  -- a warehouse and never a stage. So unticking an article (Handkerchief in doz,
+  -- which was never meant to go through Stitching) leaves its lots here, closed
+  -- history included, and only its receipts from then on skip the page.
+  -- Reading the tick live here instead dropped every one of them off at once,
+  -- and orphaned the challans sent out of them (the half below never read it).
   JOIN outbound_pos p ON p.id = l.po_id AND p.status <> 'Deleted'
   JOIN outbound_vendors v ON v.id = p.vendor_id
   LEFT JOIN users kb ON kb.id = r.checked_by

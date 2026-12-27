@@ -6,7 +6,7 @@ import {
   receiptSettledDozens, receiptTakesMetres, receiptChoiceKey, fromReceiptChoiceKey,
   receiptTakesChecker,
   receiptUnitOptions, defaultReceiptUnit, receiptTypesLineQty, lineQtyOf,
-  PARTY_MSG, receiptTakesParty, stagePartyOptions,
+  PARTY_MSG, receiptTakesParty, stagePartyOptions, lineForReceipt, receiptHasStage,
 } from '../receiptFields';
 import { STAGES, umKind } from '../../../utils/stitching';
 
@@ -27,6 +27,35 @@ describe('isStitchingLine', () => {
     expect(isStitchingLine(pieces)).toBe(true);
     expect(isStitchingLine(packaging)).toBe(false);
     expect(isStitchingLine(null)).toBe(false);
+  });
+});
+
+// 2026-12-27: Handkerchief in doz was unticked after its receipts were booked
+// with a stage. Those stay lots; only new receipts follow the tick. Twin of
+// STAGED_OR_TICKED_SQL in updateReceipt on the server.
+describe('lineForReceipt', () => {
+  const unticked = { ...pieces, goes_to_stitching: 0 };
+
+  test('a receipt booked with a stage keeps the Stitching rules after an untick', () => {
+    expect(isStitchingLine(lineForReceipt(unticked, { incoming_prefix_id: 3 }))).toBe(true);
+    expect(isStitchingLine(lineForReceipt(unticked, { incoming_prefix_id: null, direct_stage: 'Third Party' }))).toBe(true);
+    expect(receiptHasStage({ incoming_prefix_id: 0 })).toBe(true);
+  });
+
+  test('an add, or a receipt with no stage, follows the tick', () => {
+    expect(lineForReceipt(unticked, null)).toBe(unticked);
+    expect(lineForReceipt(unticked, { incoming_prefix_id: null, direct_stage: null })).toBe(unticked);
+    expect(receiptHasStage(null)).toBe(false);
+  });
+
+  test('a ticked line is handed back as it is', () => {
+    expect(lineForReceipt(pieces, { incoming_prefix_id: 3 })).toBe(pieces);
+    expect(lineForReceipt(pieces, null)).toBe(pieces);
+  });
+
+  test('leaves the rest of the line alone', () => {
+    expect(lineForReceipt(unticked, { incoming_prefix_id: 3 })).toEqual({ ...unticked, goes_to_stitching: 1 });
+    expect(unticked.goes_to_stitching).toBe(0);
   });
 });
 

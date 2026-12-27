@@ -2412,6 +2412,10 @@ describe('Outbound POs API', () => {
       [{ received_rate: 10, incoming_no: null }, { rate: 10, goes_to_stitching: 0 }, ['missing_incoming_no', 'missing_warehouse']],
       // A stitching receipt holds none of its own -- its stage says where it is.
       [{ received_rate: 10, incoming_no: '1', incoming_prefix_id: 1, warehouse_id: null }, { rate: 10, goes_to_stitching: 1 }, []],
+      // Still so once its article is unticked (2026-12-27): a receipt booked with
+      // a stage is a lot for good -- by its prefix, or straight into Third Party.
+      [{ received_rate: 10, incoming_no: '1', incoming_prefix_id: 1, warehouse_id: null }, { rate: 10, goes_to_stitching: 0 }, []],
+      [{ received_rate: 10, incoming_no: null, incoming_prefix_id: null, direct_stage: 'Third Party', warehouse_id: null }, { rate: 10, goes_to_stitching: 0 }, []],
     ])('receipt %j against line %j yields %j', (receipt, line, expected) => {
       const actual = RECEIPT_FLAG_KEYS.filter(k => FLAGS[k].js(receipt, line));
       expect(actual.sort()).toEqual([...expected].sort());

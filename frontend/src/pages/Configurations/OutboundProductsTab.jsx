@@ -318,9 +318,10 @@ export default function OutboundProductsTab() {
 
           {formError && <p className="text-xs text-red-600">{formError}</p>}
 
-          {/* The tick decides THAT the article travels the Stitching page; its
-              unit metric decides how. Unticking is refused on the server while
-              it has lots there -- the 409 lands in formError above. */}
+          {/* The tick decides THAT the article's NEXT receipts travel the
+              Stitching page; its unit metric decides how. Either way round is
+              always allowed (2026-12-27): receipts already booked with a stage
+              stay lots there after an untick, and only later ones skip it. */}
           <label className="flex items-start gap-2 text-sm text-gray-700">
             <input
               type="checkbox"
@@ -332,7 +333,8 @@ export default function OutboundProductsTab() {
               Goes through Stitching
               <span className="block text-[11px] text-gray-400">
                 Its receipts ask for the stage. Bought in taga or metres it starts at Processing;
-                bought in dozens or pieces it starts at Stitching.
+                bought in dozens or pieces it starts at Stitching. Unticking leaves lots already
+                on Stitching there; only new receipts skip it.
               </span>
             </span>
           </label>

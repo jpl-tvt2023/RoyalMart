@@ -26,7 +26,7 @@ import {
   outstandingOf, qtyDifference, offeredQtyDiffAction,
   receiptCountsDozens, metresPerDozen,
   receiptIsGraded, receiptGradeTotal, GRADE_FIELDS,
-  receiptTakesParty, stagePartyOptions,
+  receiptTakesParty, stagePartyOptions, lineForReceipt,
 } from './receiptFields';
 
 const inputBase = 'px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30 focus:border-[#c1121f]';
@@ -156,8 +156,11 @@ function QtyDifference({ form, setField, line, isAdd }) {
  * the PO detail grid past the width it had, and a form gives each field a label
  * and room to breathe. `receipt` null means add mode.
  */
-export default function ReceiptModal({ poId, line, receipt, onClose, onSaved }) {
+export default function ReceiptModal({ poId, line: lineProp, receipt, onClose, onSaved }) {
   const isAdd = !receipt;
+  // An existing receipt booked with a stage keeps the Stitching rules after its
+  // article is unticked; an add follows the tick (lineForReceipt, 2026-12-27).
+  const line = lineForReceipt(lineProp, receipt);
   const [form, setForm] = useState(EMPTY_RECEIPT);
   const [saving, setSaving] = useState(false);
   // Bills to put on the receipt once it is saved.
