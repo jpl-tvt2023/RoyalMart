@@ -79,8 +79,9 @@ const REFS = {
   //
   // One row per live receipt on a live line of a PO that is not Deleted.
   // goes_to_stitching says which RAMS page it belongs on (Warehouse when 0,
-  // Stitching when 1) -- the same tick, reached through the same triple, that
-  // puts a receipt on the Stitching page here. The Incoming No comes in its two
+  // Stitching when 1) -- a stage on the receipt, or else the tick reached
+  // through the triple a line carries, the rule that puts a receipt on the
+  // Stitching page here. The Incoming No comes in its two
   // parts, the way every ROMS screen prints it (prefix then number).
   'purchase-receipts': {
     select: `r.id, r.line_id, p.id AS po_id, p.company_id, co.name AS company_name,
@@ -94,7 +95,11 @@ const REFS = {
              -- are two deliveries even when one vendor sent both.
              ${incomingLabelSql(RECEIPT_CODE_SQL, 'r.incoming_no')} AS incoming_label,
              COALESCE(sp.stage, r.direct_stage) AS stage, w.name AS warehouse_name,
-             CASE WHEN op.goes_to_stitching = 1 THEN 1 ELSE 0 END AS goes_to_stitching,
+             -- A receipt booked with a stage is a Stitching lot for good, even
+             -- once its article is unticked (2026-12-27): only its later
+             -- receipts belong on the Warehouse page.
+             CASE WHEN op.goes_to_stitching = 1 OR r.incoming_prefix_id IS NOT NULL OR r.direct_stage IS NOT NULL
+                  THEN 1 ELSE 0 END AS goes_to_stitching,
              r.created_at, r.updated_at`,
     from: `outbound_po_line_receipts r
            JOIN outbound_po_lines l ON l.id = r.line_id

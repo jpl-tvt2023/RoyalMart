@@ -34,25 +34,6 @@ function resolveStitching(body, current = null) {
   return current ? (Number(current.goes_to_stitching) ? 1 : 0) : 0;
 }
 
-// Receipts of this exact (category, item_name, unit_metric) triple that are
-// lots on the Stitching page right now -- the same qualification LOTS_CTE
-// applies: a live receipt with a stage, on a live line of a live PO. COLLATE
-// NOCASE because the LOTS_CTE join compares against the master's NOCASE columns.
-async function liveLotCount(product) {
-  const { rows } = await db.execute({
-    sql: `SELECT COUNT(*) AS n
-            FROM outbound_po_line_receipts r
-            JOIN outbound_po_lines l ON l.id = r.line_id AND l.deleted_at IS NULL
-            JOIN outbound_pos p ON p.id = l.po_id AND p.status <> 'Deleted'
-           WHERE r.deleted_at IS NULL
-             AND (r.incoming_prefix_id IS NOT NULL OR r.direct_stage IS NOT NULL)
-             AND l.category = ? COLLATE NOCASE AND l.item_name = ? COLLATE NOCASE
-             AND l.unit_metric = ? COLLATE NOCASE`,
-    args: [product.category, product.item_name, product.unit_metric],
-  });
-  return Number(rows[0]?.n) || 0;
-}
-
 function normName(v) {
   return v == null ? '' : String(v).trim();
 }
@@ -179,19 +160,17 @@ async function update(req, res, next) {
     // Whether this article travels the Stitching stages. Ticking it is what makes
     // a receipt of it demand a stage -- so it is a master decision, not names
     // baked into code.
+    //
+    // The tick is about the article's NEXT receipts, both ways, so either change
+    // is always allowed (2026-12-27). Ticking: its older receipts carry no stage,
+    // so they are not lots and stay where they are. Unticking: its older receipts
+    // carry a stage, so they ARE lots and stay on the Stitching page -- a receipt
+    // booked with a stage is a lot whatever the tick says now (LOTS_CTE, and
+    // updateReceipt's goes_to_stitching) -- and only receipts from now on are
+    // booked into a warehouse instead. Unticking used to be refused while the
+    // article had any lot, which left Handkerchief in doz -- never meant to go
+    // through Stitching -- no way off it.
     const nextStitching = resolveStitching(req.body, current);
-
-    // UNTICKING is refused while the article has lots on the Stitching page:
-    // they would drop off it without a trace. Ticking is always allowed -- its
-    // older receipts carry no stage, so they are not lots and stay where they are.
-    if (Number(current.goes_to_stitching) && !nextStitching) {
-      const lots = await liveLotCount(current);
-      if (lots > 0) {
-        return res.status(409).json({
-          message: `${current.item_name} has ${lots} lot${lots !== 1 ? 's' : ''} on the Stitching page — it must keep going through Stitching`,
-        });
-      }
-    }
 
     // Renaming the identity pair is cascaded onto every packaging product
     // onboarded under it (and, transitively, any vendor mapping onto those),

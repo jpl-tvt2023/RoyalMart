@@ -112,11 +112,16 @@ const FLAGS = {
     // reads the row's warehouse_id, which the detail query coalesces from the
     // prefix and this column -- on a non-stitching receipt it is this column,
     // since one never has a prefix.
-    sql: `r.warehouse_id IS NULL
+    //
+    // NOR A RECEIPT BOOKED WITH A STAGE (2026-12-27): that is a Stitching lot
+    // for good, even once its article is unticked (Handkerchief in doz), and its
+    // stage still says where it is.
+    sql: `r.warehouse_id IS NULL AND r.incoming_prefix_id IS NULL AND r.direct_stage IS NULL
           AND NOT EXISTS (SELECT 1 FROM outbound_products op
                            WHERE op.category = l.category AND op.item_name = l.item_name
                              AND op.unit_metric = l.unit_metric AND op.goes_to_stitching = 1)`,
-    js: (r, l) => r.warehouse_id == null && Number(l?.goes_to_stitching) !== 1,
+    js: (r, l) => r.warehouse_id == null && r.incoming_prefix_id == null && !r.direct_stage
+      && Number(l?.goes_to_stitching) !== 1,
   },
   not_approved: {
     label: 'Not Approved',

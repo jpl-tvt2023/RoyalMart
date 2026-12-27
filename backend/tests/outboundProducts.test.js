@@ -365,20 +365,63 @@ describe('Goes through Stitching', () => {
       incoming_no: gateNo(), incoming_stage: 'Stitching', stage_party_name: (await stageHolder()).name,
     });
     expect(receipt.status).toBe(201);
-    return created.body;
+    return { product: created.body, poId: po.body.id, lineId, receiptId: receipt.body.id };
   }
 
-  test('unticking is refused while the article has lots on the Stitching page', async () => {
-    const product = await articleWithLot();
+  const stitchingLot = async (receiptId) => {
+    const res = await authed(request(app).get('/api/stitching')).query({ stage: 'Stitching', page_size: 'all' });
+    expect(res.status).toBe(200);
+    return res.body.rows.find(r => r.src === 'receipt' && r.id === receiptId);
+  };
+
+  // 2026-12-27: Handkerchief in doz was never meant to go through Stitching.
+  // The tick is about the article's NEXT receipts -- what is already a lot
+  // stays one, closed history included, and only later receipts skip the page.
+  test('unticking leaves the lots on Stitching, and only new receipts skip it', async () => {
+    const { product, poId, lineId, receiptId } = await articleWithLot();
     const patch = (body) => authed(request(app).patch(`/api/configurations/outbound-products/${product.id}`)).send(body);
+    const receiptUrl = `/api/outbound-pos/${poId}/lines/${lineId}/receipts`;
 
     const untick = await patch({ goes_to_stitching: false });
-    expect(untick.status).toBe(409);
-    expect(untick.body.message).toBe(`${product.item_name} has 1 lot on the Stitching page — it must keep going through Stitching`);
+    expect(untick.status).toBe(200);
+    expect(untick.body.goes_to_stitching).toBe(0);
 
-    // Any other edit, and re-saving the tick, is untouched by the lock.
-    const same = await patch({ goes_to_stitching: true, is_active: true });
-    expect(same.status).toBe(200);
+    // The lot is still on the Stitching page.
+    expect(await stitchingLot(receiptId)).toMatchObject({ stage: 'Stitching', received_dozens: 10 });
+
+    // Editing it is still editing a lot: it keeps its stage -- not the
+    // warehouse form a packaging receipt would demand.
+    const edited = await authed(request(app).patch(`${receiptUrl}/${receiptId}`)).send({ bill_no: `B-${uid()}` });
+    expect(edited.status).toBe(200);
+    expect(await stitchingLot(receiptId)).toMatchObject({ stage: 'Stitching' });
+
+    // The next receipt is booked into a warehouse, like packaging, and is no lot.
+    const login = await request(app).post('/api/auth/login').send({ username: 'admin', password: 'RoyalMart#Admin24' });
+    const adminId = login.body.user.id;
+    await db.execute({ sql: "INSERT OR IGNORE INTO user_roles (user_id, role) VALUES (?, 'Warehouse_POC')", args: [adminId] });
+    const panchalId = Number((await db.execute("SELECT id FROM warehouses WHERE name = 'Panchal'")).rows[0].id);
+    const stageless = await authed(request(app).post(receiptUrl)).send({
+      received_qty: 5, received_rate: 10, bill_no: `B-${uid()}`, incoming_no: gateNo(),
+    });
+    expect(stageless.status).toBe(400);
+    expect(stageless.body.message).toBe('Warehouse is required');
+    const next = await authed(request(app).post(receiptUrl)).send({
+      received_qty: 5, received_rate: 10, bill_no: `B-${uid()}`, incoming_no: gateNo(),
+      warehouse_id: panchalId, checked_by: adminId,
+    });
+    expect(next.status).toBe(201);
+    expect(await stitchingLot(next.body.id)).toBeUndefined();
+
+    // Neither is flagged for a missing warehouse: the lot's stage says where it
+    // is. Per receipt is the JS half of the flag, the line's roll-up the SQL one.
+    const detail = await authed(request(app).get(`/api/outbound-pos/${poId}`));
+    expect(detail.body.lines[0].flags).not.toContain('missing_warehouse');
+    const receipts = detail.body.lines[0].receipts;
+    expect(receipts.find(r => r.id === receiptId).flags).not.toContain('missing_warehouse');
+    expect(receipts.find(r => r.id === next.body.id).flags).not.toContain('missing_warehouse');
+
+    // Ticking it again is allowed too.
+    expect((await patch({ goes_to_stitching: true })).status).toBe(200);
   });
 
   test('ticking is always allowed', async () => {

@@ -30,7 +30,9 @@ import PoBillsPanel from './PoBillsPanel';
 // The line-shape contract lives with the receipt rules, not here, so one test
 // can hold this page and ReceiptModal to the same set of fields. Dropping one
 // silently suppressed the modal's fabric fields once already.
-import { emptyLine, mapKey, mapLabel, toLineState, receiptTakesChecker, outstandingOf } from './receiptFields';
+import {
+  emptyLine, mapKey, mapLabel, toLineState, receiptTakesChecker, outstandingOf, isStitchingLine, lineForReceipt,
+} from './receiptFields';
 
 const STATUS_COLORS = { Open: 'blue', 'Partially Received': 'yellow', Closed: 'green', Deleted: 'gray' };
 
@@ -127,6 +129,11 @@ export default function OutboundPODetail() {
   const vendor = vendors.find(v => v.id === Number(po.vendor_id));
   const activeLines = useMemo(() => lines.filter(l => !l.deleted_at), [lines]);
   const visibleLines = showDeleted ? lines : activeLines;
+  // Qty in metres means something only on an article that goes through
+  // Stitching, so a PO with none -- packaging, barcodes, Handkerchief in doz --
+  // leaves the column out instead of showing it empty on every row.
+  const showMetres = visibleLines.some(isStitchingLine);
+  const receiptColSpan = RECEIPT_COLSPAN_BASE + (showMetres ? 1 : 0);
 
   // Options come from the vendor's current mappings; when editing, any stored
   // line tuple no longer in the config is kept as an extra (grandfathered)
@@ -489,8 +496,9 @@ export default function OutboundPODetail() {
                         <th className={`${thCls} w-14`}>UM <span className="text-red-500">*</span></th>
                         {/* Fabric is bought in taga and worked in metres, so the
                             two sit side by side. Blank on anything else, which
-                            travels no stage chain and has no metres. */}
-                        <th className={`${thCls} w-20`}>Qty in metres</th>
+                            travels no stage chain and has no metres -- and left
+                            out on a PO with no stitching line at all. */}
+                        {showMetres && <th className={`${thCls} w-20`}>Qty in metres</th>}
                         {/* Only fabric bought in ALREADY stitched or packed has
                             pieces to count, so this is blank on most rows —
                             including every Processing one. */}
@@ -657,9 +665,11 @@ export default function OutboundPODetail() {
                                           never written down. */}
                                       {receipt.unit_metric || l.unit_metric || '—'}
                                     </td>
-                                    <td className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''}`}>
-                                      {l.goes_to_stitching ? num(receipt.qty_in_metres) : ''}
-                                    </td>
+                                    {showMetres && (
+                                      <td className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''}`}>
+                                        {l.goes_to_stitching ? num(receipt.qty_in_metres) : ''}
+                                      </td>
+                                    )}
                                     <td className={`${tdCls} text-gray-600`}>
                                       {/* Blank unless the goods arrived as
                                           countable pieces: fabric received at
@@ -732,7 +742,7 @@ export default function OutboundPODetail() {
                                         typist, on receipts from the weeks none was
                                         asked -- is flagged rather than passed off. */}
                                     <td className={`${tdCls} ${receipt.deleted_at ? 'opacity-50' : ''}`}>
-                                      {receiptTakesChecker(l, receipt.incoming_stage) && receipt.checked_by_name ? (
+                                      {receiptTakesChecker(lineForReceipt(l, receipt), receipt.incoming_stage) && receipt.checked_by_name ? (
                                         <>
                                           {receipt.checked_by_name}
                                           {!receipt.checked_by_is_poc && <span className="text-gray-400">{NOT_POC_SUFFIX}</span>}
@@ -771,13 +781,13 @@ export default function OutboundPODetail() {
                                     </td>
                                   </>
                                 ) : isAddRow ? (
-                                  <td colSpan={RECEIPT_COLSPAN} className={tdCls}>
+                                  <td colSpan={receiptColSpan} className={tdCls}>
                                     <button type="button" onClick={() => startAddReceipt(l)} className="inline-flex items-center gap-1 text-xs text-[#c1121f] hover:underline">
                                       <Plus size={12} />Add receipt
                                     </button>
                                   </td>
                                 ) : (
-                                  <td colSpan={RECEIPT_COLSPAN} className={`${tdCls} text-gray-400`}>
+                                  <td colSpan={receiptColSpan} className={`${tdCls} text-gray-400`}>
                                     {l.deleted_at ? '—'
                                       : lineClosed ? 'Line is Closed — increase Qty to receive more'
                                       : l.id ? 'No receipts yet' : 'Save the PO to add receipts'}
@@ -845,8 +855,9 @@ const tdCls = 'px-2 py-1.5 xl:px-3 xl:py-2 whitespace-nowrap';
 
 // Receipt-side column count, for the colSpan on the "Add receipt" and
 // "No receipts yet" rows. Keep in step with the receipt <th> block above:
-// Recd Qty, UM, Qty in metres, Dozens, Rate, Process, Bill No, Incoming No,
-// Checked By, Note, Updated, Actions. The Updated column is hidden
+// Recd Qty, UM, Dozens, Rate, Process, Bill No, Incoming No, Checked By, Note,
+// Updated, Actions -- eleven -- plus Qty in metres when the PO has a stitching
+// line (showMetres, which adds one). The Updated column is hidden
 // below 1600px but still occupies a slot in the colSpan, which is correct — a
 // spanned cell counts hidden columns.
 //
@@ -854,7 +865,7 @@ const tdCls = 'px-2 py-1.5 xl:px-3 xl:py-2 whitespace-nowrap';
 // Stitching page, which is where material is dispatched to a processor and so
 // where a challan is actually raised — Bill No already covers what a PO receipt
 // needs to record.
-const RECEIPT_COLSPAN = 12;
+const RECEIPT_COLSPAN_BASE = 11;
 
 // Cell chrome WITHOUT a width. cellCls keeps w-full for the single-control
 // cells; a cell packing two controls composes from cellBase and sizes them

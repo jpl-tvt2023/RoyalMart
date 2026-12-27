@@ -317,6 +317,31 @@ describe('GET /api/integration/refs: purchase receipts and challans', () => {
     expect(c.qty_in_metres).toBeNull();
   });
 
+  // 2026-12-27: unticking an article (Handkerchief in doz) leaves its lots on
+  // the Stitching page, so RAMS keeps them on its Stitching page too.
+  test('a receipt booked with a stage stays on the Stitching page after its article is unticked', async () => {
+    const lot = await receipt(fabricLine, {
+      received_qty: 7, received_rate: 50, bill_no: `B-${uid()}`, checked_by: adminId,
+      qty_in_metres: 100, incoming_no: uid(), incoming_stage: 'Processing',
+      stage_party_name: (await stageHolder()).name,
+    });
+    expect(lot.status).toBe(201);
+    const { rows: unticked } = await db.execute({
+      sql: `UPDATE outbound_products SET goes_to_stitching = 0
+             WHERE category = ? AND item_name = ? AND goes_to_stitching = 1 RETURNING id`,
+      args: [FABRIC.category, FABRIC.item_name],
+    });
+    expect(unticked.length).toBeGreaterThan(0);
+    try {
+      const row = (await allRows('purchase-receipts')).find((r) => r.id === lot.body.id);
+      expect(row).toMatchObject({ goes_to_stitching: 1, stage: 'Processing' });
+    } finally {
+      for (const { id } of unticked) {
+        await db.execute({ sql: 'UPDATE outbound_products SET goes_to_stitching = 1 WHERE id = ?', args: [id] });
+      }
+    }
+  });
+
   test('a deleted receipt is left out', async () => {
     const res = await receipt(capsLine, {
       received_qty: 1, received_rate: 10, bill_no: `B-${uid()}`, checked_by: adminId, warehouse_id: panchalId,

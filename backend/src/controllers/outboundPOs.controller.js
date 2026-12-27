@@ -365,6 +365,12 @@ async function catalogUnitMetrics() {
 // bought in dozens or pieces are made up and skip Processing. Every line query
 // resolves the tick through the (category, item_name, unit_metric) triple,
 // since a line carries no product id.
+//
+// The tick governs a NEW receipt (2026-12-27). A receipt already booked WITH a
+// stage is a Stitching lot for good, so updateReceipt reads goes_to_stitching
+// as STAGED_OR_TICKED_SQL: an article unticked later (Handkerchief in doz) keeps
+// its old lots editable as lots, and only its next receipts are booked into a
+// warehouse. The client's twin is receiptFields.js#lineForReceipt.
 const isStitchingLine = (line) => Number(line?.goes_to_stitching) === 1;
 
 // The tick, read off the master through the triple. A correlated subquery so
@@ -372,6 +378,11 @@ const isStitchingLine = (line) => Number(line?.goes_to_stitching) === 1;
 const STITCHING_SQL = `COALESCE((SELECT op.goes_to_stitching FROM outbound_products op
                               WHERE op.category = l.category AND op.item_name = l.item_name
                                 AND op.unit_metric = l.unit_metric), 0)`;
+
+// For an EXISTING receipt `r`: 1 when it was booked with a stage -- a prefix, or
+// straight into Third Party (091) -- else the article's tick. See isStitchingLine.
+const STAGED_OR_TICKED_SQL = `CASE WHEN r.incoming_prefix_id IS NOT NULL OR r.direct_stage IS NOT NULL
+                                   THEN 1 ELSE ${STITCHING_SQL} END`;
 
 // The article's arrival unit, the Outbound Product List's "Receive in"
 // (migration 112), read off the same triple -- NULL when it arrives in the unit
@@ -1803,7 +1814,8 @@ async function updateReceipt(req, res, next) {
                    r.warehouse_id AS own_warehouse_id, ow.name AS own_warehouse_name,
                    l.category, l.item_name, l.variant, l.unit_metric AS line_unit_metric,
                    ${RECEIVE_UNIT_SQL} AS receive_unit_metric,
-                   ${STITCHING_SQL} AS goes_to_stitching
+                   -- Staged, or the tick: a lot stays a lot after an untick.
+                   ${STAGED_OR_TICKED_SQL} AS goes_to_stitching
             FROM outbound_po_line_receipts r
             JOIN outbound_po_lines l ON l.id = r.line_id
             LEFT JOIN stitching_prefixes sp ON sp.id = r.incoming_prefix_id
