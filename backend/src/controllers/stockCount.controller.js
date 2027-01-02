@@ -6,6 +6,7 @@ const {
   STATUS, IST_DATE, IST_TODAY, LIVE_CTES, HELD_ON_DAY_CTES,
 } = require('../services/stockCount.service');
 const { RATE_IN_FORCE } = require('../services/stockRates.service');
+const { summaryStatements } = require('../services/stockDaily.service');
 
 // Daily stock counts -- Barcode Station phase 2 (migrations 102, 103).
 //
@@ -337,42 +338,64 @@ async function scan(req, res, next) {
       count = shapeCount(countRow);
       scanned = num(countRow.scanned);
 
-      const todays = await tx.execute({
-        sql: `SELECT label_key, floor_id, scanned_by, scanned_at FROM stock_count_scans
-               WHERE count_id = ? AND label_key IN (${marks})`,
-        args: [count.id, ...keys],
-      });
-      for (const r of todays.rows) {
-        todayFloor.set(Number(r.label_key), num(r.floor_id));
-        firstScan.set(Number(r.label_key), { scanned_at: r.scanned_at, scanned_by: r.scanned_by });
-      }
-      const earlier = await tx.execute({
-        sql: `SELECT k.label_key,
-                     (SELECT s.floor_id
-                        FROM stock_count_scans s JOIN stock_counts c ON c.id = s.count_id
-                       WHERE s.label_key = k.label_key AND c.count_date < ?
-                       ORDER BY c.count_date DESC LIMIT 1) AS floor_id
+      // Each pack as it stands: today's scan if it has one, and its last scan
+      // on an earlier day. Scans only ever join today's count, so its newest
+      // count id before today's is that earlier day -- one index step.
+      const known = await tx.execute({
+        sql: `SELECT k.label_key, b.article_id, b.pack_size,
+                     t.floor_id AS today_floor_id, t.scanned_by, t.scanned_at,
+                     p.count_id AS last_count_id, p.floor_id AS last_floor_id
                 FROM label_keys k
+                JOIN label_batches b ON b.id = k.batch_id
+                LEFT JOIN stock_count_scans t ON t.count_id = ? AND t.label_key = k.label_key
+                LEFT JOIN stock_count_scans p ON p.label_key = k.label_key AND p.count_id = (
+                       SELECT MAX(s.count_id) FROM stock_count_scans s WHERE s.label_key = k.label_key AND s.count_id < ?)
                WHERE k.label_key IN (${marks})`,
-        args: [day, ...keys],
+        args: [count.id, count.id, ...keys],
       });
-      for (const r of earlier.rows) {
-        if (r.floor_id != null) earlierFloor.set(Number(r.label_key), num(r.floor_id));
+      const fresh = []; // the packs not scanned yet today
+      for (const r of known.rows) {
+        const key = Number(r.label_key);
+        if (r.last_floor_id != null) earlierFloor.set(key, num(r.last_floor_id));
+        if (r.today_floor_id != null) {
+          todayFloor.set(key, num(r.today_floor_id));
+          firstScan.set(key, { scanned_at: r.scanned_at, scanned_by: r.scanned_by });
+        } else {
+          fresh.push({
+            key,
+            article_id: num(r.article_id),
+            pack_size: num(r.pack_size),
+            last_count_id: r.last_count_id == null ? null : num(r.last_count_id),
+            last_floor_id: r.last_floor_id == null ? null : num(r.last_floor_id),
+          });
+        }
       }
 
-      // From label_keys, so an unknown key inserts nothing. The PK (count_id,
-      // label_key) keeps the day's first scan: a later one inserts nothing.
-      // The WHERE also settles SQLite's INSERT ... SELECT ... ON CONFLICT
-      // parsing ambiguity.
-      const { rows } = await tx.execute({
-        sql: `INSERT INTO stock_count_scans (count_id, label_key, floor_id, scanned_by)
-              SELECT ?, k.label_key, ?, ? FROM label_keys k WHERE k.label_key IN (${marks})
-              ON CONFLICT (count_id, label_key) DO NOTHING
-              RETURNING label_key, scanned_at, scanned_by`,
-        args: [count.id, floorId, operator, ...keys],
-      });
-      inserted = new Set(rows.map((r) => Number(r.label_key)));
-      for (const r of rows) firstScan.set(Number(r.label_key), { scanned_at: r.scanned_at, scanned_by: r.scanned_by });
+      if (fresh.length) {
+        // The counts since the oldest of those last scans: a pack missed on any
+        // of them was there all along (the gap rule).
+        const before = fresh.filter((p) => p.last_count_id != null).map((p) => p.last_count_id);
+        const countIds = before.length ? (await tx.execute({
+          sql: 'SELECT id FROM stock_counts WHERE id > ? AND id < ?',
+          args: [Math.min(...before), count.id],
+        })).rows.map((r) => num(r.id)) : [];
+
+        // The write lock is held, so nobody can have scanned these meanwhile.
+        // One round trip: the scans, the day's total (118) and its summary (119).
+        scanned += fresh.length;
+        const [added] = await tx.batch([
+          {
+            sql: `INSERT INTO stock_count_scans (count_id, label_key, floor_id, scanned_by)
+                  VALUES ${fresh.map(() => '(?, ?, ?, ?)').join(', ')}
+                  RETURNING label_key, scanned_at, scanned_by`,
+            args: fresh.flatMap((p) => [count.id, p.key, floorId, operator]),
+          },
+          { sql: 'UPDATE stock_counts SET scanned = ? WHERE id = ?', args: [scanned, count.id] },
+          ...summaryStatements({ countId: count.id, floorId, operator, packs: fresh, countIds }),
+        ]);
+        inserted = new Set(added.rows.map((r) => Number(r.label_key)));
+        for (const r of added.rows) firstScan.set(Number(r.label_key), { scanned_at: r.scanned_at, scanned_by: r.scanned_by });
+      }
 
       if (created && !inserted.size) {
         // Only unknown keys: no count for the day. An empty finished day would
@@ -382,11 +405,6 @@ async function scan(req, res, next) {
         count = null;
         scanned = 0;
       } else {
-        if (inserted.size) {
-          // Scans take turns on the write lock, so the total cannot miss one.
-          scanned += inserted.size;
-          await tx.execute({ sql: 'UPDATE stock_counts SET scanned = ? WHERE id = ?', args: [scanned, count.id] });
-        }
         if (created) {
           await logAction({
             client: tx,

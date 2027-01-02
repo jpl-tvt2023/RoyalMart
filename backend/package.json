@@ -10,6 +10,8 @@
     "migrate": "node src/migrations/migrate.js",
     "seed": "node src/seeds/run-seeds.js",
     "db:refresh-test": "node scripts/refresh-test-from-prod.js",
+    "stock:check": "node scripts/rebuild-stock-daily.js --check",
+    "stock:rebuild": "node scripts/rebuild-stock-daily.js",
     "test": "jest --runInBand",
     "test:watch": "jest --watch --runInBand"
   },

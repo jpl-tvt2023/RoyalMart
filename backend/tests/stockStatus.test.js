@@ -2,6 +2,7 @@ const request = require('supertest');
 const bcrypt = require('bcryptjs');
 const app = require('../app');
 const { db } = require('./helpers/db');
+const { differences } = require('../src/services/stockDaily.service');
 const { stageHolder } = require('./helpers/stageParty');
 const {
   STOCK_STATUS, MIN_STOCK_MAX, MIN_STOCK_DECIMALS,
@@ -54,6 +55,9 @@ const sqlDate = async (expr) => (await db.execute(`SELECT ${expr} AS d`)).rows[0
 const rowOf = (body, kind, id) => body.rows.find((r) => r.kind === kind && r.id === id);
 
 // Midnight: every count moves back one day (as in stockCount.test.js).
+// Whatever a test did, the saved summary (119) still agrees with the scans.
+afterEach(async () => { expect(await differences(db)).toEqual([]); });
+
 async function nextDay() {
   await db.execute("UPDATE stock_counts SET count_date = date(count_date, '-1000 days')");
   await db.execute("UPDATE stock_counts SET count_date = date(count_date, '+999 days')");

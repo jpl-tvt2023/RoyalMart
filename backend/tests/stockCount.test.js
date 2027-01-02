@@ -4,6 +4,7 @@ const { createClient } = require('@libsql/client');
 const app = require('../app');
 const { db } = require('./helpers/db');
 const { STATE_CTES, LIVE_CTES, HELD_ON_DAY_CTES } = require('../src/services/stockCount.service');
+const { rebuild, differences } = require('../src/services/stockDaily.service');
 
 // Daily stock counts (migrations 102, 103): the station's scans and the
 // portal's reports. The rules under test:
@@ -189,11 +190,43 @@ async function expectLiveMatchesStateRules() {
   return live;
 }
 
+// The saved summary (119) against the full state rules, for EVERY day, today
+// included: who was held on it and where (first_seq <= seq <= last_seq, on the
+// floor of the first sighting on or after it), and whose last sighting it was.
+// Written from STATE_CTES, not from the rebuild's own SQL, so neither can hide a
+// mistake in the other.
+async function expectSummaryMatchesStateRules() {
+  const figures = ['held_packs', 'held_qty', 'last_packs', 'last_qty'];
+  const shape = (rows) => rows
+    .map((r) => [Number(r.count_id), Number(r.floor_id), Number(r.article_id), ...figures.map((f) => Number(r[f]))])
+    .filter((r) => r.slice(3).some((n) => n !== 0))
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+  const rule = await db.execute(`
+    WITH ${STATE_CTES}, held AS (
+      SELECT d.id AS count_id, ks.label_key, (ks.last_seq = d.seq) AS is_last,
+             (SELECT s.floor_id FROM stock_count_scans s JOIN days x ON x.id = s.count_id
+               WHERE s.label_key = ks.label_key AND x.seq >= d.seq ORDER BY x.seq LIMIT 1) AS floor_id
+        FROM days d JOIN ks ON ks.first_seq <= d.seq AND ks.last_seq >= d.seq)
+    SELECT h.count_id, h.floor_id, b.article_id,
+           COUNT(*) AS held_packs, SUM(b.pack_size) AS held_qty,
+           SUM(h.is_last) AS last_packs, SUM(h.is_last * b.pack_size) AS last_qty
+      FROM held h JOIN label_keys k ON k.label_key = h.label_key JOIN label_batches b ON b.id = k.batch_id
+     GROUP BY h.count_id, h.floor_id, b.article_id`);
+  const saved = shape((await db.execute('SELECT * FROM stock_daily')).rows);
+  expect(saved).toEqual(shape(rule.rows));
+  return saved;
+}
+
+// Whatever a test did, the summary still agrees with the scans.
+afterEach(async () => { expect(await differences(db)).toEqual([]); });
+
 // Midnight, and the live figures still match on both sides of it.
 async function nextDayChecked() {
   await expectLiveMatchesStateRules();
+  await expectSummaryMatchesStateRules();
   await nextDay();
   await expectLiveMatchesStateRules();
+  await expectSummaryMatchesStateRules();
 }
 
 // The running total (118) against the scans themselves.
@@ -742,6 +775,91 @@ describe('Stock counts — the running total (118)', () => {
   });
 });
 
+describe('Stock counts — the saved summary (119)', () => {
+  const saved = async () => (await db.execute(
+    `SELECT d.* FROM stock_daily d WHERE held_packs <> 0 OR last_packs <> 0 ORDER BY count_id, floor_id, article_id`,
+  )).rows.map((r) => ({ ...r }));
+  const people = async (countId) => Object.fromEntries((await db.execute({
+    sql: 'SELECT operator, scanned FROM stock_count_people WHERE count_id = ?', args: [countId],
+  })).rows.map((r) => [r.operator, Number(r.scanned)]));
+
+  test('a day so far: who scanned how many, repeats and unknown keys not counted', async () => {
+    expect(await people(counts.c7)).toEqual({ [OP]: 4, A: 1, B: 1 });
+    await scan(fx.floor1, [fx.carton[1], fx.unknownKey], 'B'); // already scanned by A
+    expect(await people(counts.c7)).toEqual({ [OP]: 4, A: 1, B: 1 });
+  });
+
+  test('a pack missed on several days turns up on another floor: every missed day gains it there', async () => {
+    await nextDayChecked();
+    // Two short days without carton 1, last scanned on floor 1.
+    const missed = [];
+    for (let i = 0; i < 2; i += 1) {
+      missed.push((await scan(fx.floor1, [fx.box[0]])).body.count.id);
+      await nextDayChecked();
+    }
+    const cartonsOn = async (countId) => (await saved())
+      .filter((r) => r.count_id === countId && r.article_id === fx.cartonId)
+      .map((r) => [r.floor_id, r.held_packs, r.held_qty, r.last_packs]);
+    for (const id of missed) expect(await cartonsOn(id)).toEqual([]);
+
+    const back = await scan(fx.floor2, [fx.carton[1]]);
+    expect(back.body.results[0]).toMatchObject({ status: 'counted', moved_from: fx.floor1Name });
+    for (const id of missed) expect(await cartonsOn(id)).toEqual([[fx.floor2, 1, 10, 0]]);
+    expect(await cartonsOn(back.body.count.id)).toEqual([[fx.floor2, 1, 10, 1]]);
+    await expectSummaryMatchesStateRules();
+  });
+
+  test('one request with packs of every kind: new, seen yesterday, long missed, repeated, unknown', async () => {
+    const extra = await batchWithKeys({ articleId: fx.cartonId, packSize: 7, labels: 2 });
+    const res = await scan(fx.floor1, [extra[0], fx.box[0], fx.box[1], fx.carton[1], fx.unknownKey, extra[1]], 'C');
+    expect(res.body.results.map((r) => r.status))
+      .toEqual(['counted', 'counted', 'counted', 'already_counted', 'unknown', 'counted']);
+    expect(res.body.scanned).toBe(5);
+    expect(await people(res.body.count.id)).toEqual({ [OP]: 1, C: 4 });
+    await expectSummaryMatchesStateRules();
+  });
+
+  test('a rebuild from the scans gives the very same figures', async () => {
+    const before = await saved();
+    expect(before.length).toBeGreaterThan(5);
+    await rebuild(db);
+    expect(await saved()).toEqual(before);
+    await db.execute('DELETE FROM stock_daily');
+    await db.execute('DELETE FROM stock_count_people');
+    expect((await differences(db)).length).toBeGreaterThan(0);
+    await rebuild(db);
+    expect(await saved()).toEqual(before);
+  });
+
+  test('119 ahead of the deploy: scans on an unfilled summary, then the rebuild puts it right', async () => {
+    await db.execute('DELETE FROM stock_daily');
+    await db.execute('DELETE FROM stock_count_people');
+    const res = await scan(fx.floor1, [fx.carton[0]]);
+    expect(res.body.results[0].status).toBe('counted');
+    expect((await differences(db)).length).toBeGreaterThan(0);
+    await rebuild(db);
+    await expectSummaryMatchesStateRules();
+  });
+
+  test('a wrong figure is found', async () => {
+    await db.execute('UPDATE stock_daily SET held_packs = held_packs + 1 WHERE rowid = (SELECT MIN(rowid) FROM stock_daily)');
+    expect(await differences(db)).toEqual([expect.objectContaining({ table: 'stock_daily' })]);
+    await rebuild(db);
+  });
+
+  test('a scan that fails part-way leaves nothing behind', async () => {
+    const counts0 = (await db.execute('SELECT COUNT(*) AS n FROM stock_count_scans')).rows[0].n;
+    await db.execute("CREATE TRIGGER sc_fail BEFORE INSERT ON stock_count_people BEGIN SELECT RAISE(ABORT, 'no'); END");
+    try {
+      expect((await scan(fx.floor1, [fx.evening[0]])).status).toBe(500);
+    } finally {
+      await db.execute('DROP TRIGGER sc_fail');
+    }
+    expect((await db.execute('SELECT COUNT(*) AS n FROM stock_count_scans')).rows[0].n).toBe(counts0);
+    expect((await scan(fx.floor1, [fx.evening[0]])).body.results[0].status).toBe('counted');
+  });
+});
+
 describe('Stock counts — what is read (Turso bills by the row)', () => {
   // On its own connection: in the local test file an EXPLAIN holds its read open,
   // and the app's next write would answer 'database is locked'.
@@ -780,7 +898,9 @@ describe('Stock counts — what is read (Turso bills by the row)', () => {
   test('a scan never counts the day again', async () => {
     const spy = jest.spyOn(db, 'execute');
     try {
-      expect((await scan(fx.floor1, [fx.box[0]])).body.scanned).toBe(6);
+      const { scanned } = (await today()).body.count;
+      spy.mockClear();
+      expect((await scan(fx.floor1, [fx.box[0]])).body.scanned).toBe(scanned);
       const asked = spy.mock.calls.map(([s]) => (typeof s === 'string' ? s : s.sql));
       expect(asked.filter((s) => /COUNT\(\*\)/.test(s))).toEqual([]);
     } finally {
