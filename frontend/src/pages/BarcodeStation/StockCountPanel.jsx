@@ -11,7 +11,7 @@ import { keyError } from '../../utils/barcodeStation';
 import {
   enqueue, nextBatch, removeSent, loadQueue, saveQueue, ownResend, istDay, rememberAnswers, knownAnswer,
 } from '../../utils/scanQueue';
-import { formatDate, formatDateTime, formatTimestamp } from '../../utils/formatters';
+import { formatDate, formatTimestamp } from '../../utils/formatters';
 
 // The daily stock count on the public station (migrations 102, 103).
 //
@@ -20,9 +20,10 @@ import { formatDate, formatDateTime, formatTimestamp } from '../../utils/formatt
 // presses Enter) or the phone's camera. The day's first scan creates today's
 // count, every scan that day joins it (evening deliveries too), and at
 // midnight IST the day is finished: a pack seen before and not scanned today
-// is Out from tomorrow. Expected is what was in stock on the last finished
-// day: a sticker never scanned is in no figure (client, 2026-12-16) -- its
-// first scan counts in Scanned today, and puts it in stock from then on.
+// is Out from tomorrow. Still to find is what was in stock on the last finished
+// day and not seen today: a sticker never scanned is in no figure (client,
+// 2026-12-16) -- its first scan counts in Scanned today, and puts it in stock
+// from then on.
 //
 // Every scan goes through a queue kept in localStorage (utils/scanQueue.js)
 // and is sent from there, so nothing is lost when the Wi-Fi drops or the page
@@ -47,7 +48,7 @@ import { formatDate, formatDateTime, formatTimestamp } from '../../utils/formatt
 
 const FLOOR_KEY = 'roms:barcodeStation:countFloor';
 const RETRY_MS = 3000;
-// The progress panel (expected / found / to go, by floor and article) refreshes
+// The progress panel (scanned and still to find, by floor and article) refreshes
 // at most this often while scans stream in. Every phone runs it, so on
 // 2026-12-18 seven phones at every 4 s kept the database busy enough that scan
 // writes waited 16-63 s. The Scanned total stays live regardless: each scan
@@ -58,7 +59,6 @@ const PROGRESS_EVERY_MS = 60000;
 // long, so a scanned sticker left in view does not keep taking over the card.
 const CAMERA_QUIET_MS = 30000;
 const RECENT_MAX = 8;
-const ARTICLES_SHOWN = 6;
 
 function readFloor() {
   try { return Number(localStorage.getItem(FLOOR_KEY)) || ''; } catch { return ''; }
@@ -121,7 +121,6 @@ export default function StockCountPanel({ operator, floors }) {
   // null, 'offline' (no answer at all) or 'slow' (the send timed out).
   const [trouble, setTrouble] = useState(null);
   const [camera, setCamera] = useState(false);
-  const [allArticles, setAllArticles] = useState(false);
 
   const queueRef = useRef(null);
   const sendingRef = useRef(false);
@@ -139,7 +138,6 @@ export default function StockCountPanel({ operator, floors }) {
   const flushRef = useRef(() => {});
 
   const floor = floors.find((f) => f.id === Number(floorId)) || null;
-  const count = data?.count || null;
 
   // A fresh id and this scan's time. The id remounts the card, which replays
   // its flash, so every scan visibly lands even when the text is the same.
@@ -163,8 +161,7 @@ export default function StockCountPanel({ operator, floors }) {
     .catch((err) => { if (err.response?.status !== 401) toast.error(err.response?.data?.message || 'Could not load the stock count'); })
     .finally(() => setLoading(false)), []);
 
-  // Progress is a heavier read than a scan: refresh it at most once every
-  // PROGRESS_EVERY_MS while scans stream in.
+  // Refreshed at most once every PROGRESS_EVERY_MS while scans stream in.
   const refreshSoon = useCallback(() => {
     if (progressTimerRef.current) return;
     const wait = Math.max(0, PROGRESS_EVERY_MS - (Date.now() - lastProgressRef.current));
@@ -337,8 +334,7 @@ export default function StockCountPanel({ operator, floors }) {
     return <section className="bg-white rounded-xl border border-gray-200 p-6 text-sm text-gray-500">Loading the stock count…</section>;
   }
 
-  const p = data?.progress || { scanned: 0, expected: 0, found: 0, to_go: 0, by_floor: [], by_article: [] };
-  const articlesToGo = p.by_article.filter((a) => a.to_go > 0);
+  const p = data?.progress || { scanned: 0, to_go: 0, by_operator: [], by_floor: [], by_article: [] };
   const style = card ? CARD_STYLE[card.kind] : null;
   const CardIcon = style?.Icon;
   const todayLabel = data?.today ? formatDate(data.today) : 'Today';
@@ -348,14 +344,7 @@ export default function StockCountPanel({ operator, floors }) {
   return (
     <div className="space-y-4">
       <section className="bg-white rounded-xl border border-gray-200 p-4 space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-base font-semibold text-[#003049]">Today’s count · {todayLabel}</h2>
-          <p className="text-xs text-gray-500">
-            {count
-              ? `Started ${formatDateTime(count.started_at)} by ${count.started_by}`
-              : 'Scan any pack to start today’s count'}
-          </p>
-        </div>
+        <h2 className="text-base font-semibold text-[#003049]">Stock count · {todayLabel}</h2>
 
         <div className="grid gap-3 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto] sm:items-end">
           <label className="block">
@@ -446,111 +435,95 @@ export default function StockCountPanel({ operator, floors }) {
         </p>
       </section>
 
-      {/* ---- Progress ---- */}
+      {/* ---- Progress: everyone's, on every floor and device ---- */}
       <section className="bg-white rounded-xl border border-gray-200 p-4 space-y-4">
-        <div className="grid grid-cols-3 gap-2 text-center">
+        <div className="grid grid-cols-2 gap-2 text-center">
           <Stat label="Scanned today" value={p.scanned} />
-          <Stat label="Expected" value={p.expected} hint="in stock on the last count" />
-          <Stat label="To go" value={p.to_go} strong={p.to_go > 0} />
+          <Stat label="Still to find" value={p.to_go} strong={p.to_go > 0} />
         </div>
 
-        {/* Scanned today is everyone's total, on every floor and device. */}
-        {p.by_operator?.length > 0 && (
-          <p className="text-xs text-gray-600">
-            <span className="text-gray-500">Scanned by: </span>
-            {p.by_operator.map((o, i) => (
-              <span key={o.operator}>
-                {i > 0 && ' · '}
-                <span className={o.operator === me ? 'font-semibold text-[#003049]' : ''}>
-                  {o.operator}{o.operator === me ? ' (you)' : ''} {o.scanned}
-                </span>
-              </span>
-            ))}
-          </p>
-        )}
-
         {p.by_floor.length > 0 && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 text-left text-xs font-semibold text-gray-600 uppercase tracking-wide">
-                <tr>
-                  <th className="px-3 py-2">Floor</th>
-                  <th className="px-3 py-2 text-right">Expected</th>
-                  <th className="px-3 py-2 text-right">Found</th>
-                  <th className="px-3 py-2 text-right">To go</th>
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 text-left text-xs font-semibold text-gray-600 uppercase tracking-wide">
+              <tr>
+                <th className="px-3 py-2">Floor</th>
+                <th className="px-3 py-2 text-right">Scanned</th>
+                <th className="px-3 py-2 text-right">To find</th>
+              </tr>
+            </thead>
+            <tbody>
+              {p.by_floor.map((f) => (
+                <tr key={f.floor_id} className={`border-b border-gray-100 ${floor?.id === f.floor_id ? 'bg-[#fdf0d5]/60' : ''}`}>
+                  <td className="px-3 py-2 font-medium text-[#003049]">{f.floor_name}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{num(f.scanned)}</td>
+                  <td className={`px-3 py-2 text-right tabular-nums ${f.to_go > 0 ? 'font-semibold text-[#c1121f]' : 'text-green-700'}`}>{num(f.to_go)}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {p.by_floor.map((f) => (
-                  <tr key={f.floor_id} className={`border-b border-gray-100 ${floor?.id === f.floor_id ? 'bg-[#fdf0d5]/60' : ''}`}>
-                    <td className="px-3 py-2">
-                      <span className="font-medium text-[#003049]">{f.floor_name}</span>
-                      {f.expected > 0 && f.scanned_here === 0 && (
-                        <span className="ml-2 inline-block rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
-                          nothing scanned yet
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">{f.expected}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{f.found}</td>
-                    <td className={`px-3 py-2 text-right tabular-nums ${f.to_go > 0 ? 'font-semibold text-[#c1121f]' : 'text-green-700'}`}>{f.to_go}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+              ))}
+            </tbody>
+          </table>
         )}
 
-        {articlesToGo.length > 0 && (
-          <div>
-            <p className="text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">Still to find today</p>
-            <ul className="divide-y divide-gray-100 text-sm">
-              {(allArticles ? articlesToGo : articlesToGo.slice(0, ARTICLES_SHOWN)).map((a) => (
-                <li key={a.article_id} className="flex justify-between gap-3 py-1.5">
-                  <span className="text-gray-700 min-w-0 break-words">{a.article}</span>
-                  <span className="tabular-nums text-[#c1121f] font-medium whitespace-nowrap">{a.to_go} of {a.expected}</span>
-                </li>
-              ))}
-            </ul>
-            {articlesToGo.length > ARTICLES_SHOWN && (
-              <button type="button" onClick={() => setAllArticles((v) => !v)} className="mt-1 text-xs font-medium text-[#003049] hover:underline">
-                {allArticles ? 'Show fewer' : `Show all ${articlesToGo.length}`}
-              </button>
-            )}
-          </div>
-        )}
+        <div className="divide-y divide-gray-100">
+          <More title="Still to find, by article" rows={p.by_article.map((a) => ({ id: a.article_id, name: a.article, n: a.to_go }))} />
+          <More title="Scanned by" rows={p.by_operator.map((o) => ({ id: o.operator, name: o.operator === me ? `${o.operator} (you)` : o.operator, n: o.scanned }))} />
+          {recent.length > 0 && (
+            <Details title="Last scans">
+              <ul className="space-y-1.5 text-sm">
+                {recent.map((r) => {
+                  const RowIcon = CARD_STYLE[r.kind].Icon;
+                  return (
+                    <li key={r.id} className="flex items-start gap-2">
+                      <RowIcon size={16} className={`mt-0.5 shrink-0 ${r.kind === 'ok' ? 'text-green-600' : r.kind === 'error' ? 'text-red-600' : 'text-slate-500'}`} />
+                      <span className="min-w-0 break-words"><span className="font-mono font-semibold">{r.key}</span> <span className="text-xs text-gray-500 tabular-nums">{r.at}</span> · <span className="font-medium">{r.title}</span></span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Details>
+          )}
+        </div>
 
         {data?.last_finished && (
-          <p className="text-xs text-gray-500">Last finished count: {formatDate(data.last_finished.count_date)}.</p>
+          <p className="text-xs text-gray-500">Last full count: {formatDate(data.last_finished.count_date)}</p>
         )}
       </section>
-
-      {recent.length > 0 && (
-        <section className="bg-white rounded-xl border border-gray-200 p-4">
-          <p className="text-xs font-semibold text-gray-600 uppercase tracking-wide mb-2">Last scans</p>
-          <ul className="space-y-1.5 text-sm">
-            {recent.map((r, i) => {
-              const RowIcon = CARD_STYLE[r.kind].Icon;
-              return (
-                <li key={r.id} className={`flex items-start gap-2 rounded px-1 ${i === 0 ? 'bg-[#fdf0d5]/70' : ''}`}>
-                  <RowIcon size={16} className={`mt-0.5 shrink-0 ${r.kind === 'ok' ? 'text-green-600' : r.kind === 'error' ? 'text-red-600' : 'text-slate-500'}`} />
-                  <span className="min-w-0 break-words"><span className="font-mono font-semibold">{r.key}</span> <span className="text-xs text-gray-400 tabular-nums">{r.at}</span> · <span className="font-medium">{r.title}</span></span>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
     </div>
   );
 }
 
-function Stat({ label, value, hint, strong }) {
+const num = (n) => Number(n || 0).toLocaleString('en-IN');
+
+function Stat({ label, value, strong }) {
   return (
     <div className="rounded-lg bg-gray-50 px-2 py-3">
-      <p className={`text-2xl sm:text-3xl font-bold tabular-nums ${strong ? 'text-[#c1121f]' : 'text-[#003049]'}`}>{value}</p>
+      <p className={`text-2xl sm:text-3xl font-bold tabular-nums ${strong ? 'text-[#c1121f]' : 'text-[#003049]'}`}>{num(value)}</p>
       <p className="text-xs text-gray-600">{label}</p>
-      {hint && <p className="text-[11px] text-gray-400">{hint}</p>}
     </div>
+  );
+}
+
+// A list that starts closed: most scans never need it.
+function Details({ title, children }) {
+  return (
+    <details className="py-1">
+      <summary className="cursor-pointer py-2 text-sm font-medium text-[#003049]">{title}</summary>
+      <div className="pb-3">{children}</div>
+    </details>
+  );
+}
+
+function More({ title, rows }) {
+  if (!rows.length) return null;
+  return (
+    <Details title={title}>
+      <ul className="text-sm">
+        {rows.map((r) => (
+          <li key={r.id} className="flex justify-between gap-3 py-1.5">
+            <span className="text-gray-700 min-w-0 break-words">{r.name}</span>
+            <span className="tabular-nums font-medium text-[#003049]">{num(r.n)}</span>
+          </li>
+        ))}
+      </ul>
+    </Details>
   );
 }

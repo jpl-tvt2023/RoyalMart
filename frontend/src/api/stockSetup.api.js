@@ -2,7 +2,7 @@ import api from './axios';
 
 // Admin -> Purchase Config -> Stock Setup (migration 114) --
 // /api/configurations/stock-setup, Purchase Config's own See / Edit. What
-// Stocks -> Stock Status reads, as one table of articles: which raw product
+// the Stock page reads, as one table of articles: which raw product
 // each Raw Material article counts as, and each article's minimum, in its own
 // unit (a raw product's minimum is its linked articles', added up).
 

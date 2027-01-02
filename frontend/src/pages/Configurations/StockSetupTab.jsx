@@ -10,7 +10,7 @@ import { formatDate } from '../../utils/formatters';
 import { sortByText } from '../../utils/sort';
 import { SECTIONS, minStockError } from '../../utils/stockStatus';
 import { getStockSetup, saveStockSetup } from '../../api/stockSetup.api';
-import { fmt, qty, toastMessage } from '../StockStatus/stockStatusHelpers';
+import { fmt, qty, toastMessage } from '../Stock/stockHelpers';
 
 /**
  * STOCK SETUP (migration 114, client 2026-12-20 / 21) -- what Stocks -> Stock
@@ -28,7 +28,7 @@ import { fmt, qty, toastMessage } from '../StockStatus/stockStatusHelpers';
  *              in dozens or pieces can link (rawLinkError on the server).
  *   Minimum    the stock to keep after open POs, in the article's own unit --
  *              no unit to pick (client 2026-12-21). A raw product's minimum on
- *              Stock Status is its linked articles', in pieces, added up.
+ *              the Stock page is its linked articles', in pieces, added up.
  *              Blank = none.
  */
 
@@ -149,7 +149,7 @@ function SetupTable({ data, canEdit, onSaved }) {
             <span className="font-medium text-[#003049]">Counts as</span> — the raw product a Raw Material article&apos;s stock counts toward in
             the SKU recipes. Suggestions are pre-filled from the names and SKU descriptions, so check each one.{' '}
             <span className="font-medium text-[#003049]">Minimum</span> — the stock to keep after open POs, in the article&apos;s own unit;
-            below it Stock Status shows Below minimum. A raw product&apos;s minimum is its linked articles&apos; added up.
+            below it the Stock page shows Below minimum. A raw product&apos;s minimum is its linked articles&apos; added up.
           </p>
           <p className="text-xs text-gray-500">
             {stockDate ? <>Stock shown is from the {formatDate(stockDate)} count.</> : 'No count has finished yet.'}

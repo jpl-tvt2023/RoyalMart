@@ -1,5 +1,5 @@
-// STOCK STATUS (migration 114, client 2026-12-20): the stock we held at the
-// latest finished count (T-1) set against what OPEN marketplace POs still need.
+// STOCK STATUS (migration 114, client 2026-12-20): the stock we hold (live since
+// 2027-01-02) set against what OPEN marketplace POs still need.
 //
 // MIRROR of backend/src/services/stockStatus.service.js -- the server works the
 // status out and enforces the minimum, this gives the inline Minimum input
@@ -64,7 +64,7 @@ export function rawLinkError(article) {
 
 // ---- Client-only helpers (no backend twin) ---------------------------------
 
-export const STATUS_BADGE = { [STOCK_STATUS.SHORT]: 'red', [STOCK_STATUS.BELOW_MIN]: 'orange', [STOCK_STATUS.OK]: 'green' };
+export const STATUS_BADGE = { [STOCK_STATUS.SHORT]: 'red', [STOCK_STATUS.BELOW_MIN]: 'orange', [STOCK_STATUS.OK]: 'green', 'Not linked': 'gray' };
 
 // The page's sections, in chip order.
 export const SECTIONS = [

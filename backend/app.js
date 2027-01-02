@@ -61,11 +61,11 @@ app.use('/api/integration',  require('./src/routes/integration.routes'));
 app.use('/api/station',      require('./src/routes/station.routes'));
 // ...and its Admin side: the only place barcode keys can be viewed (Admin/Owner).
 app.use('/api/label-batches', require('./src/routes/labelBatches.routes'));
-// Stock from the daily counts (102): results for everyone, the rest Admin/Owner.
+// The Stock page: what the daily counts found, open POs against it, its value.
 app.use('/api/stock',        require('./src/routes/stockReports.routes'));
 // The stock rate card (109): rupees per article unit, Admin/Owner only.
 app.use('/api/stock-rates',  require('./src/routes/stockRates.routes'));
-// Stock Status (114): T-1 stock against open POs, and what is in transit.
+// The Stock page's In transit lists (114).
 app.use('/api/stock-status', require('./src/routes/stockStatus.routes'));
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));

@@ -109,9 +109,9 @@ describe('the catalog (mirrored in frontend utils/permissions.js)', () => {
 });
 
 describe('the seed is the access before 111', () => {
-  // Stock Value (2026-12-20) was Admin/Owner only before, so nobody holds it
+  // stock_value (past days, 2026-12-20) was Admin/Owner only before, so nobody holds it
   // until an Admin ticks it.
-  test('Employee holds the top level of every page but Purchase Config and Stock Value, the tags nothing', async () => {
+  test('Employee holds the top level of every page but Purchase Config and past days of stock, the tags nothing', async () => {
     const { rows } = await db.execute('SELECT role, page, level FROM role_permissions ORDER BY role, page');
     const employee = Object.fromEntries(rows.filter((r) => r.role === 'Employee').map((r) => [r.page, r.level]));
     const expected = Object.fromEntries(PAGES.filter((p) => !['purchase_config', 'stock_value'].includes(p.key))
@@ -138,10 +138,10 @@ describe('the seed is the access before 111', () => {
 
     const poId = await openPo();
     expect((await as(emp.token)(request(app).patch(`/api/order-summary/${poId}`)).send({ bill_no: `B${uid()}`, bill_date: '2026-12-02' })).status).toBe(200);
-    expect((await as(emp.token)(request(app).get('/api/stock/summary'))).status).toBe(200);
+    expect((await as(emp.token)(request(app).get('/api/stock'))).status).toBe(200);
     expect((await as(emp.token)(request(app).get('/api/configurations/barcode-station'))).status).toBe(403);
     expect((await as(emp.token)(request(app).post('/api/configurations/companies')).send({ name: 'X' })).status).toBe(403);
-    expect((await as(emp.token)(request(app).get('/api/stock/value'))).status).toBe(403);
+    expect((await as(emp.token)(request(app).get('/api/stock').query({ date: '2026-01-01' }))).status).toBe(403);
   });
 
   test('a user holding only a tag reaches the lookups but no page', async () => {

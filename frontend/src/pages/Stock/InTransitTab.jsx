@@ -3,12 +3,12 @@ import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { Download } from 'lucide-react';
 import Button from '../../components/ui/Button';
-import { getInTransitStitching } from '../../api/stockStatus.api';
+import { getInTransitStitching } from '../../api/stock.api';
 import { formatDate } from '../../utils/formatters';
-import { downloadRows, fmt, qty, toastMessage } from './stockStatusHelpers';
+import { downloadRows, fmt, qty, toastMessage } from './stockHelpers';
 
 // IN TRANSIT (STITCHING) (migration 114): goods still in the Stitching
-// workflow, never added into In Hand -- lots still at Processing, Stitching or
+// workflow, never added into stock -- lots still at Processing, Stitching or
 // Packing with a balance to send on (Pending / Partial), per article, stage and
 // the party holding them: metres at Processing, dozens after. Goods that
 // reached a warehouse are stock (and stickered), and Third Party goods are
