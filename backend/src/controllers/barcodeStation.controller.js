@@ -331,12 +331,15 @@ const makeList = ({ withKeyPreview }) => async function list(req, res, next) {
     const where = `WHERE ${conditions.join(' AND ')}`;
     const order = 'ORDER BY (b.generated_at IS NOT NULL) ASC, b.id DESC';
     const pag = buildPagination(q);
+    // Turso bills every row read, and BATCH_SELECT counts each batch's keys,
+    // prints and scans. So a page picks its batches first and counts only those.
+    const pageWhere = `WHERE b.id IN (SELECT b.id FROM label_batches b ${where} ${order} LIMIT ? OFFSET ?)`;
 
     let rows;
     let total;
     if (pag.paginated) {
       const [page, count] = await Promise.all([
-        db.execute({ sql: `${BATCH_SELECT} ${where} ${order} LIMIT ? OFFSET ?`, args: [...args, pag.page_size, pag.offset] }),
+        db.execute({ sql: `${BATCH_SELECT} ${pageWhere} ${order}`, args: [...args, pag.page_size, pag.offset] }),
         db.execute({ sql: `SELECT COUNT(*) AS c FROM label_batches b ${where}`, args }),
       ]);
       rows = page.rows.map(shapeBatch);

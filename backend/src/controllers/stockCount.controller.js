@@ -3,7 +3,7 @@ const { logAction } = require('../services/auditLog.service');
 const { isValidDateString } = require('../utils/dateValidation');
 const { normOperator, operatorError, scanFieldsError } = require('../services/barcodeStation.service');
 const {
-  STATUS, IST_DATE, IST_TODAY, STATE_CTES, HELD_ON_DAY_CTES,
+  STATUS, IST_DATE, IST_TODAY, LIVE_CTES, HELD_ON_DAY_CTES,
 } = require('../services/stockCount.service');
 const { RATE_IN_FORCE } = require('../services/stockRates.service');
 
@@ -102,19 +102,31 @@ async function istToday(client = db) {
   return (await client.execute(`SELECT ${IST_TODAY} AS d`)).rows[0].d;
 }
 
+// A day's total (118). The count carries it, so nothing counts the day's scans
+// again -- except while it is NULL, before the first scan taken since 118.
+const SCANNED_SQL = 'COALESCE(c.scanned, (SELECT COUNT(*) FROM stock_count_scans s WHERE s.count_id = c.id))';
+
 // The newest finished day's count, or null before Day 1 has finished.
 async function lastFinished() {
   const { rows } = await db.execute(
-    `SELECT ${COUNT_COLS} FROM stock_counts WHERE count_date < ${IST_TODAY} ORDER BY count_date DESC LIMIT 1`
+    `SELECT ${COUNT_COLS}, ${SCANNED_SQL} AS scanned
+       FROM stock_counts c WHERE c.count_date < ${IST_TODAY} ORDER BY c.count_date DESC LIMIT 1`
   );
-  return shapeCount(rows[0]);
+  return rows.length ? { ...shapeCount(rows[0]), scanned: num(rows[0].scanned) } : null;
 }
+
+// The finished day as the responses give it: its total is only for lastDayPacks.
+const withoutTotal = (count) => {
+  if (!count) return null;
+  const { scanned: _scanned, ...rest } = count;
+  return rest;
+};
 
 // Today's count and how many packs it has so far, or null before the day's
 // first scan.
 async function todayCount() {
   const { rows } = await db.execute(
-    `SELECT ${COUNT_COLS}, (SELECT COUNT(*) FROM stock_count_scans s WHERE s.count_id = c.id) AS scanned
+    `SELECT ${COUNT_COLS}, ${SCANNED_SQL} AS scanned
        FROM stock_counts c WHERE c.count_date = ${IST_TODAY}`
   );
   return rows.length ? { ...shapeCount(rows[0]), scanned: num(rows[0].scanned) } : null;
@@ -123,6 +135,29 @@ async function todayCount() {
 // ===========================================================================
 // STATION (stationAuth)
 // ===========================================================================
+
+// The last finished day's packs: label_key -> { article_id, floor_id }, kept in
+// this process so that only the first progress request reads them. They cannot
+// change under us -- scans only ever join TODAY's count, and a batch is locked
+// once its keys exist, so a key's article is fixed. `scanned` is checked too, in
+// case a scan sent at midnight landed in the day just as it was first read.
+let lastDay = null; // { id, scanned, packs }
+
+async function lastDayPacks(last) {
+  if (!last) return new Map();
+  if (lastDay && lastDay.id === last.id && lastDay.scanned === last.scanned) return lastDay.packs;
+  const { rows } = await db.execute({
+    sql: `SELECT s.label_key, s.floor_id, b.article_id
+            FROM stock_count_scans s
+            JOIN label_keys k    ON k.label_key = s.label_key
+            JOIN label_batches b ON b.id = k.batch_id
+           WHERE s.count_id = ?`,
+    args: [last.id],
+  });
+  const packs = new Map(rows.map((r) => [num(r.label_key), { article_id: num(r.article_id), floor_id: num(r.floor_id) }]));
+  lastDay = { id: last.id, scanned: last.scanned, packs };
+  return packs;
+}
 
 // What is left to find today. Expected = every key In Stock on the last
 // finished day, on the floor it was last seen on -- today's floor once it is
@@ -133,54 +168,33 @@ async function todayCount() {
 //
 // "In Stock on the last finished day" is exactly "scanned on the last finished
 // day" (kstate: last sighting >= the latest finished seq), so the expected set
-// is that ONE day's scans -- read by the scans' primary key, never by walking
-// every sighting through STATE_CTES. That walk cost ~1.3 s of database time per
-// call by 2026-12-18 (100k sightings, growing daily); every phone polls this,
-// and seven phones kept scan writes waiting 16-63 s for the write lock. Each
-// pack is on its floor of today's scan once found, else of that day's
-// (kstate.seen_floor_id: the floor of its latest day's scan). Pinned against
-// the STATE_CTES form by "progress matches the full state rules" in
+// is that ONE day's scans, never a walk of every sighting through STATE_CTES.
+// That walk cost ~1.3 s of database time per call by 2026-12-18, and seven
+// phones polling it kept scan writes waiting 16-63 s for the write lock.
+//
+// Turso bills every row read, and a phone asks for this every minute while it
+// scans. So the last day is remembered (lastDayPacks), today's scans are read
+// ONCE, and every figure below is added up here from those two -- where five
+// queries used to read the same scans over and over, 80k rows a request. Pinned
+// against the STATE_CTES form by "progress matches the full state rules" in
 // tests/stockCount.test.js.
 //
-// countId is today's count, or null before the day's first scan; lastId the
-// latest finished count's, or null before Day 1 has finished (nothing is
-// expected then).
-async function progressOf(countId, lastId) {
-  const id = countId ?? 0;
-  const [groups, scannedHere, floors, total, byOperator] = await Promise.all([
-    db.execute({
-      sql: `WITH exp AS (
-              SELECT b.article_id, COALESCE(t.floor_id, s.floor_id) AS floor_id,
-                     (t.label_key IS NOT NULL) AS found
-                FROM stock_count_scans s
-                JOIN label_keys k     ON k.label_key = s.label_key
-                JOIN label_batches b  ON b.id = k.batch_id
-                LEFT JOIN stock_count_scans t ON t.count_id = ? AND t.label_key = s.label_key
-               WHERE s.count_id = ?
-            )
-            SELECT 'floor' AS dim, e.floor_id AS id, NULL AS label, COUNT(*) AS expected, SUM(e.found) AS found
-              FROM exp e GROUP BY e.floor_id
-            UNION ALL
-            SELECT 'article', e.article_id, ${ARTICLE_LABEL_SQL('prm')}, COUNT(*), SUM(e.found)
-              FROM exp e JOIN packaging_raw_materials prm ON prm.id = e.article_id
-             GROUP BY e.article_id`,
-      args: [id, lastId ?? 0],
-    }),
-    db.execute({
-      sql: 'SELECT floor_id, COUNT(*) AS n FROM stock_count_scans WHERE count_id = ? GROUP BY floor_id',
-      args: [id],
+// countId is today's count, or null before the day's first scan; last is the
+// latest finished count (lastFinished), or null before Day 1 has finished
+// (nothing is expected then).
+async function progressOf(countId, last) {
+  const [expectedPacks, todays, floors, articleRows] = await Promise.all([
+    lastDayPacks(last),
+    countId == null ? { rows: [] } : db.execute({
+      sql: 'SELECT label_key, floor_id, scanned_by FROM stock_count_scans WHERE count_id = ?',
+      args: [countId],
     }),
     db.execute('SELECT id, name FROM floors'),
-    db.execute({ sql: 'SELECT COUNT(*) AS n FROM stock_count_scans WHERE count_id = ?', args: [id] }),
-    // Who scanned how many today. The day's total spans every person and
-    // device, so each operator sees their own share of it.
-    db.execute({
-      sql: `SELECT scanned_by, COUNT(*) AS n FROM stock_count_scans WHERE count_id = ?
-             GROUP BY scanned_by ORDER BY n DESC, scanned_by`,
-      args: [id],
-    }),
+    db.execute(`SELECT prm.id, ${ARTICLE_LABEL_SQL('prm')} AS label FROM packaging_raw_materials prm`),
   ]);
 
+  const todayFloor = new Map(); // label_key -> the floor it was scanned on today
+  const operators = new Map();
   const floorName = new Map(floors.rows.map((f) => [num(f.id), f.name]));
   const byFloor = new Map();
   // Every expected pack has been scanned before, so every row is a real floor.
@@ -192,30 +206,47 @@ async function progressOf(countId, lastId) {
     }
     return byFloor.get(fid);
   };
-  const byArticle = [];
-  for (const r of groups.rows) {
-    if (r.dim === 'floor') {
-      const f = floorRow(num(r.id));
-      f.expected = num(r.expected);
-      f.found = num(r.found);
-    } else {
-      byArticle.push({ article_id: num(r.id), article: r.label, expected: num(r.expected), found: num(r.found) });
-    }
+  for (const r of todays.rows) {
+    const fid = num(r.floor_id);
+    todayFloor.set(num(r.label_key), fid);
+    floorRow(fid).scanned_here += 1;
+    // Who scanned how many today. The day's total spans every person and
+    // device, so each operator sees their own share of it.
+    operators.set(r.scanned_by, (operators.get(r.scanned_by) || 0) + 1);
   }
-  for (const r of scannedHere.rows) floorRow(num(r.floor_id)).scanned_here = num(r.n);
+
+  const articleLabel = new Map(articleRows.rows.map((r) => [num(r.id), r.label]));
+  const byArticle = new Map();
+  for (const [key, pack] of expectedPacks) {
+    const foundOn = todayFloor.get(key);
+    const found = foundOn === undefined ? 0 : 1;
+    const f = floorRow(found ? foundOn : pack.floor_id);
+    f.expected += 1;
+    f.found += found;
+    if (!byArticle.has(pack.article_id)) {
+      byArticle.set(pack.article_id, {
+        article_id: pack.article_id, article: articleLabel.get(pack.article_id), expected: 0, found: 0,
+      });
+    }
+    const a = byArticle.get(pack.article_id);
+    a.expected += 1;
+    a.found += found;
+  }
 
   // Floors by name.
   const floorsOut = [...byFloor.values()]
     .map((f) => ({ ...f, to_go: f.expected - f.found }))
     .sort((a, b) => String(a.floor_name).localeCompare(String(b.floor_name)));
-  const articles = byArticle
+  const articles = [...byArticle.values()]
     .map((a) => ({ ...a, to_go: a.expected - a.found }))
     .sort((a, b) => b.to_go - a.to_go || a.article.localeCompare(b.article));
   const expected = floorsOut.reduce((n, f) => n + f.expected, 0);
   const found = floorsOut.reduce((n, f) => n + f.found, 0);
   return {
-    scanned: num(total.rows[0].n),
-    by_operator: byOperator.rows.map((r) => ({ operator: r.scanned_by, scanned: num(r.n) })),
+    scanned: todays.rows.length,
+    // Most first, then by name in SQLite's (byte) order, as it always was.
+    by_operator: [...operators].map(([operator, scanned]) => ({ operator, scanned }))
+      .sort((a, b) => b.scanned - a.scanned || (a.operator < b.operator ? -1 : 1)),
     expected,
     found,
     to_go: expected - found,
@@ -229,11 +260,13 @@ async function progressOf(countId, lastId) {
 async function today(req, res, next) {
   try {
     const [day, count, last] = await Promise.all([istToday(), todayCount(), lastFinished()]);
+    const progress = await progressOf(count ? count.id : null, last);
     res.json({
       today: day,
-      count,
-      progress: await progressOf(count ? count.id : null, last ? last.id : null),
-      last_finished: last,
+      // The scans just read are the truth, should the running total ever differ.
+      count: count && { ...count, scanned: progress.scanned },
+      progress,
+      last_finished: withoutTotal(last),
     });
   } catch (err) { next(err); }
 }
@@ -280,6 +313,7 @@ async function scan(req, res, next) {
     let tLock = tOpen;
     let tBody = tOpen;
     let count = null;
+    let scanned = 0; // the day's total, this batch included
     let inserted = new Set();
     // The floor each pack was already counted on today, and the floor of its
     // last scan on an earlier day.
@@ -298,8 +332,10 @@ async function scan(req, res, next) {
               ON CONFLICT (count_date) DO NOTHING RETURNING ${COUNT_COLS}`,
         args: [day, operator],
       })).rows[0];
-      count = shapeCount(created
-        || (await tx.execute({ sql: `SELECT ${COUNT_COLS} FROM stock_counts WHERE count_date = ?`, args: [day] })).rows[0]);
+      const countRow = created
+        || (await tx.execute({ sql: `SELECT ${COUNT_COLS}, ${SCANNED_SQL} AS scanned FROM stock_counts c WHERE c.count_date = ?`, args: [day] })).rows[0];
+      count = shapeCount(countRow);
+      scanned = num(countRow.scanned);
 
       const todays = await tx.execute({
         sql: `SELECT label_key, floor_id, scanned_by, scanned_at FROM stock_count_scans
@@ -344,7 +380,13 @@ async function scan(req, res, next) {
         tBody = Date.now();
         await tx.rollback();
         count = null;
+        scanned = 0;
       } else {
+        if (inserted.size) {
+          // Scans take turns on the write lock, so the total cannot miss one.
+          scanned += inserted.size;
+          await tx.execute({ sql: 'UPDATE stock_counts SET scanned = ? WHERE id = ?', args: [scanned, count.id] });
+        }
         if (created) {
           await logAction({
             client: tx,
@@ -364,11 +406,8 @@ async function scan(req, res, next) {
     }
     const tCommit = Date.now();
 
-    const [packs, total, floors] = await Promise.all([
+    const [packs, floors] = await Promise.all([
       db.execute({ sql: `SELECT k.label_key, ${PACK_COLS} FROM label_keys x ${PACK_JOINS('x.label_key')} WHERE x.label_key IN (${marks})`, args: keys }),
-      count
-        ? db.execute({ sql: 'SELECT COUNT(*) AS n FROM stock_count_scans WHERE count_id = ?', args: [count.id] })
-        : { rows: [{ n: 0 }] },
       db.execute('SELECT id, name FROM floors'),
     ]);
     const floorName = new Map(floors.rows.map((f) => [num(f.id), f.name]));
@@ -407,7 +446,7 @@ async function scan(req, res, next) {
         operator,
       });
     }
-    res.json({ results, scanned: num(total.rows[0].n), floor: { id: floorId, name: floor.name }, count });
+    res.json({ results, scanned, floor: { id: floorId, name: floor.name }, count });
   } catch (err) { next(err); }
 }
 
@@ -452,7 +491,7 @@ async function summary(req, res, next) {
 
     const [{ rows }, latest, todays] = await Promise.all([
       db.execute({
-        sql: `WITH ${STATE_CTES}
+        sql: `WITH ${LIVE_CTES}
               SELECT st.article_id, prm.category, prm.item_name, NULLIF(prm.variant, '') AS variant, prm.unit_metric,
                      ${STOCK_FLOOR} AS floor_id, f.name AS floor_name,
                      SUM(st.status = '${STATUS.IN_STOCK}') AS in_stock_packs,
@@ -497,7 +536,7 @@ async function summary(req, res, next) {
         out_last_packs: sum('out_last_packs'),
         out_last_pcs: sum('out_last_pcs'),
       },
-      latest_count: latest,
+      latest_count: withoutTotal(latest),
       today: todays,
     });
   } catch (err) { next(err); }
@@ -523,16 +562,17 @@ async function stickerList(req, res, next) {
     ].join(' AND ');
     const from = `FROM kstate st ${PACK_JOINS('st.label_key')}
                   LEFT JOIN floors xf ON xf.id = st.seen_floor_id
-                  LEFT JOIN days fd ON fd.seq = st.first_seq
                   LEFT JOIN days ld ON ld.seq = st.last_seq
                   LEFT JOIN cc od ON st.status = '${STATUS.OUT}' AND od.seq = st.last_seq + 1
                  WHERE ${where}`;
     const [{ rows }, total] = await Promise.all([
       db.execute({
-        sql: `WITH ${STATE_CTES}
+        sql: `WITH ${LIVE_CTES}
               SELECT st.label_key, st.status, st.article_id, ${STOCK_FLOOR} AS floor_id, ${PACK_COLS},
                      st.seen_floor_id, xf.name AS seen_floor_name,
-                     fd.count_date AS first_seen, ld.count_date AS last_seen, od.count_date AS out_on,
+                     (SELECT MIN(c.count_date) FROM stock_count_scans s JOIN stock_counts c ON c.id = s.count_id
+                       WHERE s.label_key = st.label_key) AS first_seen,
+                     ld.count_date AS last_seen, od.count_date AS out_on,
                      ${IST_DATE('b.generated_at')} AS stickered_on
                 ${from}
                ORDER BY prm.category COLLATE NOCASE, prm.item_name COLLATE NOCASE, prm.variant COLLATE NOCASE,
@@ -540,7 +580,7 @@ async function stickerList(req, res, next) {
                ${limitSql(pag)}`,
         args,
       }),
-      db.execute({ sql: `WITH ${STATE_CTES} SELECT COUNT(*) AS n ${from}`, args }),
+      db.execute({ sql: `WITH ${LIVE_CTES} SELECT COUNT(*) AS n ${from}`, args }),
     ]);
     res.json(envelope(rows.map((r) => {
       const pack = shapePack(r);
@@ -603,7 +643,7 @@ async function stockValue(req, res, next) {
     }
 
     const packs = live
-      ? `WITH ${STATE_CTES},
+      ? `WITH ${LIVE_CTES},
          packs AS (SELECT st.article_id, st.pack_size, st.seen_floor_id AS floor_id
                      FROM kstate st WHERE st.status = '${STATUS.IN_STOCK}')`
       : `WITH ${HELD_ON_DAY_CTES}`;
