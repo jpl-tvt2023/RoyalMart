@@ -1,6 +1,8 @@
 const request = require('supertest');
+const { createClient } = require('@libsql/client');
 const app = require('../app');
 const { db } = require('./helpers/db');
+const { SORT_COLUMNS } = require('../src/controllers/orderSummary.controller');
 
 let token;
 let uidCounter = 0;
@@ -137,6 +139,93 @@ describe('Office POC assigned date', () => {
     expect((await patchSummary(poId, { office_poc: pocA })).status).toBe(200);
     expect((await patchSummary(poId, { office_poc: null })).status).toBe(200);
     expect(await assignedOn(poId)).toBeNull();
+  });
+});
+
+// Turso bills every row a query reads, and four pages load this list. A page
+// picks its POs first and joins only those, so it has to match the whole list.
+describe('reading a page at a time', () => {
+  const CITY = 'Pagingpur';
+  const PO_COUNT = 23;
+
+  const fetchList = async (query) => {
+    const res = await A(request(app).get('/api/order-summary')).query({ city: CITY, ...query });
+    expect(res.status).toBe(200);
+    return res.body;
+  };
+
+  beforeAll(async () => {
+    const users = (await db.execute('SELECT id FROM users ORDER BY id LIMIT 3')).rows.map(r => r.id);
+    await db.execute("INSERT OR IGNORE INTO couriers (name) VALUES ('Paging Courier')");
+    const courier = (await db.execute("SELECT id FROM couriers WHERE name = 'Paging Courier'")).rows[0].id;
+    for (let i = 0; i < PO_COUNT; i++) {
+      const poId = await openPo(['Zepto', 'Blinkit', 'Now'][i % 3], {
+        city: CITY,
+        lines: Array.from({ length: 1 + (i % 3) }, (_, n) => ({ line_no: n + 1, item_code: `ITEM-${n}`, qty: 1 + (i % 4) })),
+      });
+      // Few distinct values and some blanks, so most sorts have ties.
+      const pick = (...values) => values[i % values.length];
+      await db.execute({
+        sql: `UPDATE marketplace_pos SET updated_at = ?, office_poc = ?, warehouse_poc = ?, courier_id = ?,
+                box = ?, note = ?, grn_qty = ?, dispatch_date = ?, po_expiry_date = ? WHERE po_id = ?`,
+        args: [
+          pick('2026-10-01 10:00:00', '2026-10-02 10:00:00'), pick(null, users[0], users[1 % users.length]),
+          pick(users[0], null), pick(courier, null, null), pick(null, '2', '10'), pick('b', 'a', null),
+          pick(5, null), pick('2026-10-21', null), pick('2026-11-01', '2026-11-02', null), poId,
+        ],
+      });
+    }
+  });
+
+  test.each(Object.keys(SORT_COLUMNS).concat('the default'))('pages add up to the whole list, sorted by %s', async (key) => {
+    for (const sort_dir of ['asc', 'desc']) {
+      const sort = key === 'the default' ? {} : { sort_by: key, sort_dir };
+      const all = await fetchList({ ...sort, page_size: 'all' });
+      expect(all.rows).toHaveLength(PO_COUNT);
+
+      const paged = [];
+      for (let page = 1; page <= 3; page++) {
+        const body = await fetchList({ ...sort, page, page_size: 10 });
+        expect(body).toMatchObject({ total: PO_COUNT, page, page_size: 10 });
+        expect(body.rows).toHaveLength(page === 3 ? 3 : 10);
+        paged.push(...body.rows);
+      }
+      // Only the export shows the assigned date, and it asks for everything.
+      expect(paged).toEqual(all.rows.map(({ office_poc_assigned_at, ...row }) => row));
+    }
+  });
+
+  // Every query one request runs, with the plan SQLite chose for it.
+  async function plansFor(query) {
+    const spy = jest.spyOn(db, 'execute');
+    await fetchList(query);
+    const ran = spy.mock.calls.map(([stmt]) => stmt).filter(s => /FROM marketplace_pos p/.test(s.sql));
+    spy.mockRestore();
+    expect(ran.length).toBeGreaterThan(0);
+    // On its own connection: EXPLAIN leaves the one it ran on holding a lock.
+    const explainer = createClient({ url: process.env.TURSO_DATABASE_URL });
+    try {
+      const plans = [];
+      for (const { sql, args } of ran) {
+        const { rows } = await explainer.execute({ sql: `EXPLAIN QUERY PLAN ${sql}`, args });
+        plans.push(...rows.map(r => r.detail));
+      }
+      return plans.join('\n');
+    } finally {
+      explainer.close();
+    }
+  }
+
+  test('the export reads each PO its own history, never everyone\'s', async () => {
+    const plan = await plansFor({ page_size: 'all' });
+    expect(plan).toContain('idx_audit_entity_ref');
+    expect(plan).not.toContain('idx_audit_entity_ts');
+  });
+
+  test('a page reads no history, and looks its POs up by id', async () => {
+    const plan = await plansFor({ page: 1, page_size: 25 });
+    expect(plan).not.toContain('idx_audit');
+    expect(plan).toMatch(/SEARCH p USING (INDEX|COVERING INDEX) \S+ \(po_id=\?\)/);
   });
 });
 
