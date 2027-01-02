@@ -701,7 +701,7 @@ async function stageCounts(req, res, next) {
   } catch (err) { next(err); }
 }
 
-// WORK IN PROGRESS for the Stock Status page's In Transit tab (114, client
+// WORK IN PROGRESS for the Stock page's In transit tab (114, client
 // 2026-12-20): what is still at Processing, Stitching or Packing with a balance
 // to send on -- Pending or Partial lots -- per article, stage and the party
 // holding it. A warehouse lot is stock (and stickered at the Barcode Station),

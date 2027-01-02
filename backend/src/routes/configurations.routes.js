@@ -90,8 +90,8 @@ router.patch('/floors/:id',  auth, canAdminOnly, floors.update);
 router.delete('/floors/:id', auth, canAdminOnly, floors.remove);
 
 // Stock Setup (114) -- one table of articles: which raw product each Raw
-// Material article counts as, and each article's minimum, both read by Stocks
-// -> Stock Status, saved together by one PATCH. Admin -> Purchase Config, so
+// Material article counts as, and each article's minimum, both read by the
+// Stock page, saved together by one PATCH. Admin -> Purchase Config, so
 // its own See / Edit: unlike the masters above, the GET is not a shared lookup
 // (it carries stock), so it needs view.
 router.get('/stock-setup',   auth, requirePage('purchase_config', 'view'), stockStatus.setupList);

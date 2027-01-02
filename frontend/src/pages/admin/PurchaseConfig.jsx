@@ -22,7 +22,7 @@ const TABS = [
   { key: 'stitchingParties', label: 'Stitching Parties' },
   { key: 'warehouses', label: 'Warehouses' },
   { key: 'floors', label: 'Floors' },
-  // What Stocks -> Stock Status reads: article -> raw product links and the
+  // What the Stock page reads: article -> raw product links and the
   // minimums (114, client 2026-12-20 -- "on a separate page").
   { key: 'stockSetup', label: 'Stock Setup' },
   // The PIN stays with Admin/Owner even when Purchase Config is given to a role (111).
@@ -36,7 +36,7 @@ const SUBTITLES = {
   stitchingParties: 'Who material is sent to, and which jobs each party may be given',
   warehouses: 'Our own warehouses — where finished stock sits at the end of the Stitching chain',
   floors: 'Where Barcode Station stock is — the floor each pack was last scanned on, and the warehouse each floor is in',
-  stockSetup: 'Which raw product each stickered article counts as, and the minimum stock to keep — used by Stocks → Stock Status',
+  stockSetup: 'Which raw product each stickered article counts as, and the minimum stock to keep — used by the Stock page',
   barcodeStation: 'The public page warehouse staff label incoming stock on: its PIN, label page and link',
 };
 
@@ -44,7 +44,7 @@ export default function PurchaseConfig() {
   const { isAdmin } = useRBAC();
   const tabs = TABS.filter(t => !t.adminOnly || isAdmin);
   const [storedTab, setTab] = useSessionState('purchaseConfig.tab', 'global');
-  // A deep link (?tab=stockSetup, from Stock Status) wins over the remembered
+  // A deep link (?tab=stockSetup, from the Stock page) wins over the remembered
   // tab until a tab is clicked, which also drops it from the address.
   const [searchParams, setSearchParams] = useSearchParams();
   const urlTab = searchParams.get('tab');

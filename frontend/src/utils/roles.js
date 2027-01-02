@@ -2,7 +2,7 @@ import {
   LayoutDashboard, ClipboardList, Package, Truck, ClipboardCheck, Timer,
   Tag, Settings, Users, SlidersHorizontal,
   ShoppingCart, PackageSearch, PackageOpen, Send, Store, Building2, Boxes, Scissors, Undo2, IndianRupee, Warehouse,
-  ShieldCheck, Gauge,
+  ShieldCheck,
 } from 'lucide-react';
 import { PAGE, userCan } from './permissions';
 
@@ -128,27 +128,17 @@ export const NAV = [
     ],
   },
   {
-    // Barcode Station stock (102, 109): what the daily counts found, and what
-    // it is worth. Current Stock opens on either of its pages (Current stock,
-    // Stock value -- the rupees on it are Admin/Owner only). Stock Rates is
-    // Admin/Owner only.
+    // Barcode Station stock (102, 109, 114). Any of the three page keys opens
+    // Stock, and each shows its own part of it. Stock Rates is Admin/Owner only.
     label: 'Stocks',
     icon: Warehouse,
     children: [
       {
-        label: 'Current Stock',
+        label: 'Stock',
         path: '/stock',
         icon: Boxes,
-        description: 'Stickered stock from the daily counts, today or on any past day',
-        page: [PAGE.STOCK, PAGE.STOCK_VALUE],
-      },
-      {
-        // Stock Status (114): the page whoever sees Procurement Status sees.
-        label: 'Stock Status',
-        path: '/stock/status',
-        icon: Gauge,
-        description: 'Stock against open POs — what is short or below its minimum — and what is in transit',
-        page: PAGE.PROCUREMENT,
+        description: 'What is in stock, what open POs need, and what is in transit',
+        page: [PAGE.STOCK, PAGE.STOCK_VALUE, PAGE.PROCUREMENT],
       },
       {
         label: 'Stock Rates',

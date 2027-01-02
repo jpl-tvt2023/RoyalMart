@@ -11,7 +11,7 @@ const db = require('../config/db');
 //
 // Admin and Owner (roles.kind = 'admin') hold every page at edit, always, and
 // are the only ones who reach the LOCKED rows -- Users, Roles & permissions,
-// Stock Rates and the rupees on Stock Value -- which are not in the catalog, so
+// Stock Rates and the rupees on the Stock page -- which are not in the catalog, so
 // no role can be given the power to promote itself and rupees stay with them.
 
 const LEVELS = ['view', 'edit'];
@@ -28,11 +28,11 @@ const PAGES = [
   { key: 'rtv', group: 'Inbound', label: 'RTV', path: '/rtv', levels: ['view', 'edit'], description: 'Return to Vendor rows: status, CN, DN and note' },
   { key: 'lead_time', group: 'Inbound', label: 'Lead Time Report', path: '/lead-time-report', levels: ['view'], description: 'How long each PO took, stage by stage' },
   { key: 'balaji_builty', group: 'Inbound', label: 'Balaji Builty', path: '/balaji-builty', levels: ['view', 'edit'], description: 'The hand-kept Builty sheet' },
-  { key: 'procurement', group: 'Outbound', label: 'Procurement Status', path: '/procurement', levels: ['view', 'edit'], description: 'What to order, and marking it ordered' },
+  { key: 'procurement', group: 'Outbound', label: 'Procurement Status', path: '/procurement', levels: ['view', 'edit'], description: 'What to order, and marking it ordered. Also what open POs need, and what is in transit, on the Stock page' },
   { key: 'outbound_pos', group: 'Outbound', label: 'Outbound Purchase Orders', path: '/outbound/purchase-orders', levels: ['view', 'edit'], description: 'POs to our suppliers, their lines, receipts and bills' },
   { key: 'stitching', group: 'Outbound', label: 'Stitching', path: '/outbound/stitching', levels: ['view', 'edit'], description: 'Lots at each stage: challans, close, reopen, write-off and bills' },
-  { key: 'stock', group: 'Stocks', label: 'Current Stock', path: '/stock', levels: ['view'], description: 'Stickered stock today, per article and floor' },
-  { key: 'stock_value', group: 'Stocks', label: 'Stock Value', path: '/stock', levels: ['view'], description: 'Packs per warehouse and article, live or on any past count day — no rupees (those stay with Admin and Owner)' },
+  { key: 'stock', group: 'Stocks', label: 'Stock', path: '/stock', levels: ['view'], description: 'Stickered stock today, per article and floor' },
+  { key: 'stock_value', group: 'Stocks', label: 'Stock on past days', path: '/stock', levels: ['view'], description: 'The Stock page, today or on any past count day — no rupees (those stay with Admin and Owner)' },
   { key: 'products', group: 'Configurations', label: 'SKU Products', path: '/products', levels: ['view', 'edit'], description: 'SKUs, raw products and vendor codes' },
   { key: 'masters', group: 'Configurations', label: 'Cities, Vendors & Masters', path: '/configurations', levels: ['view', 'edit'], description: 'Cities, marketplace vendors, couriers and categories' },
   { key: 'packaging', group: 'Configurations', label: 'Packaging Items', path: '/packaging-items', levels: ['view', 'edit'], description: 'The onboarded packaging and raw-material articles' },
@@ -45,7 +45,7 @@ const LOCKED_ROWS = [
   { key: 'users', group: 'Admin', label: 'User Management' },
   { key: 'roles', group: 'Admin', label: 'Roles & permissions' },
   { key: 'stock_rates', group: 'Stocks', label: 'Stock Rates' },
-  { key: 'stock_rupees', group: 'Stocks', label: 'Rupees on Stock Value (rates, values, totals)' },
+  { key: 'stock_rupees', group: 'Stocks', label: 'Rupees on Stock (rates, values, totals)' },
   { key: 'barcode_station_settings', group: 'Admin', label: 'Barcode Station settings (PIN)' },
 ];
 

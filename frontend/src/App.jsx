@@ -30,7 +30,6 @@ import BarcodeStationPage from './pages/BarcodeStation/BarcodeStationPage';
 import LabelPrintPage from './pages/BarcodeStation/LabelPrintPage';
 import StockPage from './pages/Stock/StockPage';
 import StockRatesPage from './pages/StockRates/StockRatesPage';
-import StockStatusPage from './pages/StockStatus/StockStatusPage';
 import { PAGE } from './utils/permissions';
 import RolesPermissions from './pages/admin/RolesPermissions';
 
@@ -144,26 +143,19 @@ export default function App() {
           <Route path="/outbound/vendors" element={
             <ProtectedRoute page={PAGE.OUTBOUND_VENDORS}><OutboundVendorsPage /></ProtectedRoute>
           } />
-          {/* Stock from the daily counts (102). Two pages, one route: Current
-              stock (PAGE.STOCK) and Stock value (PAGE.STOCK_VALUE) -- either
-              opens it, and the page shows the tabs held. Rupees on Stock value
-              are Admin/Owner only, enforced by the server. */}
+          {/* The Stock page: any of its three page keys opens it, and each
+              shows its own part. Rupees are Admin/Owner only. */}
           <Route path="/stock" element={
-            <ProtectedRoute page={[PAGE.STOCK, PAGE.STOCK_VALUE]}><StockPage /></ProtectedRoute>
+            <ProtectedRoute page={[PAGE.STOCK, PAGE.STOCK_VALUE, PAGE.PROCUREMENT]}><StockPage /></ProtectedRoute>
           } />
           {/* The stock rate card (109): rupees per article, Admin/Owner only. */}
           <Route path="/stock/rates" element={
             <ProtectedRoute adminOnly><StockRatesPage /></ProtectedRoute>
           } />
-          {/* Stock Status (114): T-1 stock against open POs, and what is in
-              transit. Whoever sees Procurement Status sees it -- no key of its own. */}
-          <Route path="/stock/status" element={
-            <ProtectedRoute page={PAGE.PROCUREMENT}><StockStatusPage /></ProtectedRoute>
-          } />
-
           {/* Legacy routes redirect to current ones */}
           <Route path="/couriers"         element={<Navigate to="/configurations" replace />} />
           <Route path="/dispatch-summary" element={<Navigate to="/order-summary"  replace />} />
+          <Route path="/stock/status"     element={<Navigate to="/stock"          replace />} />
           <Route path="/skus"             element={<Navigate to="/products"       replace />} />
 
           <Route path="/" element={<Navigate to="/dashboard" replace />} />

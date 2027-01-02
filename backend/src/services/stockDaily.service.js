@@ -17,6 +17,8 @@
 //           on or after it
 //   last_*  the packs whose most recent scan was that day, on that floor
 
+const { IST_TODAY } = require('./stockCount.service');
+
 const WRITE_ROWS = 500; // rows per INSERT, well inside SQLite's parameter limit
 
 // What these newly counted packs change, as statements for the scan's own
@@ -64,6 +66,67 @@ function summaryStatements({ countId, floorId, operator, packs, countIds }) {
     args: [countId, operator, packs.length],
   });
   return out;
+}
+
+const num = (v) => (v == null ? 0 : Number(v));
+
+// The days every live figure comes from, in one read:
+//   day     today's date, IST
+//   today   today's count, or null before its first scan
+//   latest  the newest FINISHED count -- what today is checked against
+//   before  the finished count before that one
+async function recentCounts(client) {
+  const { rows } = await client.execute(
+    `SELECT ${IST_TODAY} AS today, c.*, (c.count_date < ${IST_TODAY}) AS finished
+       FROM (SELECT 1) LEFT JOIN (
+         SELECT id, count_date, started_by, started_at FROM stock_counts ORDER BY id DESC LIMIT 3) c
+      ORDER BY c.id DESC`);
+  const counts = rows.filter((r) => r.id != null).map((r) => ({
+    id: num(r.id), count_date: r.count_date, started_by: r.started_by, started_at: r.started_at, finished: !!num(r.finished),
+  }));
+  const shape = ({ finished: _f, ...c }) => c;
+  const done = counts.filter((c) => c.finished).map(shape);
+  const now = counts.find((c) => !c.finished);
+  return { day: rows[0].today, today: now ? shape(now) : null, latest: done[0] || null, before: done[1] || null };
+}
+
+// Stock as it is now, per article and floor -- two or three days' rows:
+//   packs, qty          last scanned on the latest finished count or today, so
+//                       In Stock
+//   out_packs, out_qty  last scanned on the count before that: they went Out on
+//                       the last count
+// scanned_today is the day's total so far.
+async function liveStock(client, { today, latest, before }) {
+  const from = (before || latest || today)?.id;
+  const byPlace = new Map();
+  let scannedToday = 0;
+  if (from != null) {
+    const { rows } = await client.execute({
+      sql: 'SELECT count_id, floor_id, article_id, last_packs, last_qty FROM stock_daily WHERE count_id >= ? AND last_packs <> 0',
+      args: [from],
+    });
+    for (const r of rows) {
+      const k = `${r.article_id}:${r.floor_id}`;
+      if (!byPlace.has(k)) {
+        byPlace.set(k, { article_id: num(r.article_id), floor_id: num(r.floor_id), packs: 0, qty: 0, out_packs: 0, out_qty: 0 });
+      }
+      const p = byPlace.get(k);
+      const inStock = !latest || num(r.count_id) >= latest.id;
+      p[inStock ? 'packs' : 'out_packs'] += num(r.last_packs);
+      p[inStock ? 'qty' : 'out_qty'] += num(r.last_qty);
+      if (today && num(r.count_id) === today.id) scannedToday += num(r.last_packs);
+    }
+  }
+  return { rows: [...byPlace.values()], scanned_today: today ? scannedToday : null };
+}
+
+// Stock held on one finished count, by the gap rule, per article and floor.
+async function stockOn(client, countId) {
+  const { rows } = await client.execute({
+    sql: 'SELECT floor_id, article_id, held_packs AS packs, held_qty AS qty FROM stock_daily WHERE count_id = ? AND held_packs <> 0',
+    args: [countId],
+  });
+  return rows.map((r) => ({ article_id: num(r.article_id), floor_id: num(r.floor_id), packs: num(r.packs), qty: num(r.qty) }));
 }
 
 // The summary worked out from the scans. Each scan holds its pack on its own day
@@ -135,4 +198,4 @@ async function differences(client) {
   return out;
 }
 
-module.exports = { summaryStatements, rebuild, differences };
+module.exports = { summaryStatements, recentCounts, liveStock, stockOn, rebuild, differences };

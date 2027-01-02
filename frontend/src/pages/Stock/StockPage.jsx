@@ -2,69 +2,73 @@ import AppShell from '../../components/layout/AppShell';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useRBAC } from '../../hooks/useRBAC';
 import { PAGE } from '../../utils/permissions';
-import CurrentStockTab from './CurrentStockTab';
-import StockValueTab from './StockValueTab';
+import InStockTab from './InStockTab';
+import InTransitTab from './InTransitTab';
+import PurchaseOrdersTab from './PurchaseOrdersTab';
 
-// Stock from the daily counts on the Barcode Station (migrations 102, 103).
+// THE STOCK PAGE (2027-01-02): one page in place of Current Stock, Stock Value
+// and Stock Status.
 //
-// Nothing records goods leaving, so stock is read off the counts. The count is
-// the IST day: every scan that day joins it, and midnight finishes it. A pack
-// seen before and missing from a finished day is Out at once; one scanned
-// today is In Stock straight away. Looking BACK at a past day, a pack the
-// scanner missed that day but saw before and after it was there all along,
-// and counts on that day (client, 2026-12-20).
+//   In stock     what the daily counts on the Barcode Station found, with what
+//                open POs need and what it is worth beside it
+//   In transit   goods on the way, never added into stock: lots still in the
+//                Stitching workflow, and supplier orders not yet received --
+//                for whoever sees Procurement Status
 //
-// Two tabs, each its own page on Roles & permissions (111, 2026-12-20):
-//   Current stock  (PAGE.STOCK)        live stock per article, its floors on a click
-//   Stock value    (PAGE.STOCK_VALUE)  per warehouse and article, live or any
-//                                      past count day -- rupees (rates, values,
-//                                      the cards) for Admin/Owner ONLY; the
-//                                      server never sends them to anyone else.
-// The per-day Counts, Missed scans and the Cross-check were dropped at the
-// client's request (2026-12-20).
+// Whoever holds Stock, Stock on past days or Procurement Status opens it; each
+// sees their own columns (InStockTab), and the server sends no others.
 
 const TABS = [
-  { key: 'current', page: PAGE.STOCK, label: 'Current stock', subtitle: 'What the counts found, per article — click one for its floors; today’s scans included' },
-  { key: 'value', page: PAGE.STOCK_VALUE, label: 'Stock value', subtitle: 'Stock per warehouse and article, today or on any past count day' },
+  { key: 'stock', label: 'In stock' },
+  { key: 'transit', label: 'In transit', page: PAGE.PROCUREMENT },
+];
+
+const LISTS = [
+  { key: 'stitching', label: 'Stitching' },
+  { key: 'orders', label: 'Purchase orders' },
 ];
 
 export default function StockPage() {
-  const { can, isAdmin } = useRBAC();
-  const [storedTab, setTab] = useSessionState('stock.tab', 'current');
-  const tabs = TABS.filter((t) => can(t.page));
-  const current = tabs.find((t) => t.key === storedTab) || tabs[0];
+  const { can } = useRBAC();
+  const [storedTab, setTab] = useSessionState('stock.tab', 'stock');
+  const [list, setList] = useSessionState('stock.transitList', 'stitching');
+  const tabs = TABS.filter((t) => !t.page || can(t.page));
+  const tab = tabs.some((t) => t.key === storedTab) ? storedTab : 'stock';
 
   return (
     <AppShell>
-      <div className="mb-4">
-        <h1 className="text-2xl font-bold text-[#003049]">Current Stock</h1>
-        <p className="text-gray-500 text-sm">
-          {current?.key === 'value' && isAdmin
-            ? 'What the stock is worth in rupees, per warehouse and article, at the rates in force on the day'
-            : current?.subtitle}
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <h1 className="text-2xl font-bold text-[#003049]">Stock</h1>
+        {tabs.length > 1 && <Choice options={tabs} value={tab} onPick={setTab} label="Show" />}
       </div>
 
-      {tabs.length > 1 && (
-        <div className="flex gap-1 mb-4 border-b border-gray-200 overflow-x-auto">
-          {tabs.map((t) => (
-            <button
-              key={t.key}
-              type="button"
-              onClick={() => setTab(t.key)}
-              className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors whitespace-nowrap ${
-                current.key === t.key ? 'border-[#c1121f] text-[#c1121f]' : 'border-transparent text-gray-500 hover:text-[#003049]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+      {tab === 'stock' && <InStockTab />}
+      {tab === 'transit' && (
+        <div className="space-y-4">
+          <Choice options={LISTS} value={list} onPick={setList} label="List" />
+          {list === 'orders' ? <PurchaseOrdersTab /> : <InTransitTab />}
         </div>
       )}
-
-      {/* Keyed so a tab switch remounts rather than reusing the last tab's rows. */}
-      {current?.key === 'current' && <CurrentStockTab key="current" isAdmin={isAdmin} />}
-      {current?.key === 'value' && <StockValueTab key="value" isAdmin={isAdmin} />}
     </AppShell>
+  );
+}
+
+function Choice({ options, value, onPick, label }) {
+  return (
+    <div role="group" aria-label={label} className="inline-flex rounded-lg border border-gray-200 bg-white p-1">
+      {options.map((o) => (
+        <button
+          key={o.key}
+          type="button"
+          aria-pressed={o.key === value}
+          onClick={() => onPick(o.key)}
+          className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${
+            o.key === value ? 'bg-[#003049] text-white' : 'text-gray-600 hover:text-[#003049]'
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
   );
 }

@@ -4,14 +4,14 @@ import toast from 'react-hot-toast';
 import { Download } from 'lucide-react';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
-import { getInTransitPurchaseOrders } from '../../api/stockStatus.api';
+import { getInTransitPurchaseOrders } from '../../api/stock.api';
 import { formatDate } from '../../utils/formatters';
-import { downloadRows, fmt, orderNo, qty, toastMessage } from './stockStatusHelpers';
+import { downloadRows, fmt, orderNo, qty, toastMessage } from './stockHelpers';
 
 // IN TRANSIT (PURCHASE ORDERS) (migration 114, its own tab since 2026-12-20):
 // supplier orders not yet fully received -- every outbound PO line, on a PO
 // that is not Deleted, whose ordered qty is more than what was received plus
-// what was marked short. In the line's own unit. Never added into In Hand.
+// what was marked short. In the line's own unit. Never added into stock.
 
 const COLS = 7;
 const article = (r) => (r.variant ? `${r.item_name} · ${r.variant}` : r.item_name);

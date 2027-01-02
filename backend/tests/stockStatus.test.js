@@ -3,6 +3,7 @@ const bcrypt = require('bcryptjs');
 const app = require('../app');
 const { db } = require('./helpers/db');
 const { differences } = require('../src/services/stockDaily.service');
+const { openDemand } = require('../src/services/openDemand.service');
 const { stageHolder } = require('./helpers/stageParty');
 const {
   STOCK_STATUS, MIN_STOCK_MAX, MIN_STOCK_DECIMALS,
@@ -10,14 +11,15 @@ const {
 } = require('../src/services/stockStatus.service');
 const { rawProductKeys, suggestRawProduct } = require('../src/services/rawProductLinks.service');
 
-// Stock Status (migration 114, client 2026-12-20): the Stocks -> Stock Status
-// page. The rules under test:
-//   IN HAND -- stock is T-1: the packs held on the latest FINISHED count, by the
-//   gap rule (a pack missed that day but scanned since still counts, one first
-//   scanned today does not). Demand is OPEN marketplace POs only (not Closed,
-//   not Deleted), exploded through vendor code -> SKU -> recipe. A raw product's
-//   stock is its linked articles', dozens x 12 = pieces. After = stock - demand.
-//   Short below 0, Below minimum under the minimum, else OK -- no overstock.
+// Stock against open POs (migration 114, client 2026-12-20): the Stock page's
+// Need, After and Status, its In transit lists, and Stock Setup. The rules:
+//   NEED -- shown live, to whoever sees Procurement Status. Stock is the last
+//   finished count plus today's scans (2027-01-02; it was T-1 before). Demand is
+//   OPEN marketplace POs only (not Closed, not Deleted), exploded through vendor
+//   code -> SKU -> recipe. A raw product's stock is its linked articles', dozens
+//   x 12 = pieces. After = stock - need. Short below 0, Below minimum under the
+//   minimum, else OK -- no overstock. Until it is linked, a Raw Material article
+//   (and a raw product nothing counts as) is Not linked, never a false Short.
 //   STOCK SETUP (Admin -> Purchase Config, its own See / Edit) -- one table of
 //   articles, one Save. LINKS: only a Raw Material article in dozens or pieces
 //   counts as a raw product, one at most, and Packaging Items no longer sets
@@ -40,7 +42,7 @@ const fx = {};
 const asAdmin = (r) => r.set('Authorization', `Bearer ${adminToken}`);
 const asStation = (r) => r.set('Authorization', `Bearer ${stationToken}`);
 
-const inHand = (as = asAdmin) => as(request(app).get('/api/stock-status/in-hand'));
+const page = (as = asAdmin, query = {}) => as(request(app).get('/api/stock')).query(query);
 const inStitching = (as = asAdmin) => as(request(app).get('/api/stock-status/in-transit/stitching'));
 const onOrder = (as = asAdmin) => as(request(app).get('/api/stock-status/in-transit/purchase-orders'));
 // Admin -> Purchase Config -> Stock Setup: the links and the minimums, one
@@ -309,13 +311,23 @@ describe('Link suggestions (server only)', () => {
   });
 });
 
-describe('In Hand: T-1 stock against open POs', () => {
-  test('nobody signed in is 401, and a role without Procurement Status is 403 on all three tabs', async () => {
-    expect((await request(app).get('/api/stock-status/in-hand')).status).toBe(401);
+describe('The Stock page: live stock against open POs', () => {
+  test('nobody signed in is 401; In transit needs Procurement Status, and without it the page has no need, after or status', async () => {
+    expect((await request(app).get('/api/stock-status/in-transit/stitching')).status).toBe(401);
     const asStockOnly = await userWithPages({ stock: 'view' });
-    expect((await inHand(asStockOnly)).status).toBe(403);
     expect((await inStitching(asStockOnly)).status).toBe(403);
     expect((await onOrder(asStockOnly)).status).toBe(403);
+    const res = await page(asStockOnly);
+    expect(res.status).toBe(200);
+    expect(res.body.sees).toEqual({ past: false, need: false, value: false });
+    expect(JSON.stringify(res.body.rows)).not.toMatch(/"(need|after|status|pos|min_stock|rate|value)"/);
+    expect(res.body).not.toHaveProperty('unmapped_samples');
+    // A page that has nothing to do with stock opens none of it.
+    expect((await page(await userWithPages({ products: 'edit' }))).status).toBe(403);
+    // Procurement Status alone: need, but no past day and no rupees.
+    const asProcurement = await userWithPages({ procurement: 'view' });
+    expect((await page(asProcurement)).body.sees).toEqual({ past: false, need: true, value: false });
+    expect((await inStitching(asProcurement)).status).toBe(200);
   });
 
   test('the page has nothing to write, and the old setup routes are gone', async () => {
@@ -325,51 +337,101 @@ describe('In Hand: T-1 stock against open POs', () => {
     expect((await asAdmin(request(app).patch('/api/configurations/stock-setup/minimum')).send({ kind: 'raw', id: fx.rawId, min_stock: 1 })).status).toBe(404);
   });
 
-  test('with no finished count yet there is no stock date and nothing in stock', async () => {
+  test('stock is live: yesterday’s count, plus whatever today’s scans add', async () => {
+    // Day X: packs 1 and 2, the box and the tape. Day Y = yesterday: pack 1
+    // only. Today: pack 2 turns up again and pack 3 is scanned for the first
+    // time. All three are in stock. The box and tape, never seen since X, are
+    // gone.
     expect((await scan([fx.hanky[0], fx.box[0]])).status).toBe(200);
-    const res = await inHand();
-    expect(res.status).toBe(200);
-    expect(res.body.stock_date).toBeNull();
-    expect(rowOf(res.body, 'article', fx.boxId)).toMatchObject({ in_stock: 0, packs: 0 });
-  });
-
-  test("stock is yesterday's count: a pack missed yesterday but scanned today counts, a first scan today does not", async () => {
-    // Day X: packs 1 and 2, the box and the tape (pack 1 and the box were
-    // scanned by the test above). Day Y = yesterday: pack 1 only. Today: pack 2
-    // turns up again -- missed on Y but seen before and after it, so it counts
-    // on Y (the gap rule) -- and pack 3 is scanned for the first time.
     await scan([fx.hanky[1], fx.tape[0]]);
+    expect(rowOf((await page()).body, 'article', fx.boxId)).toMatchObject({ packs: 1, qty: 100, need: 10, after: 90, status: 'OK' });
     await nextDay();
     await scan([fx.hanky[0]]);
     await nextDay();
     await scan([fx.hanky[1], fx.hanky[2]]);
 
-    const res = await inHand();
+    const res = await page();
     expect(res.status).toBe(200);
-    expect(res.body.stock_date).toBe(fx.yesterday);
-    // The hanky article is not linked yet, so it is its own row under Others.
-    // Held on Y: packs 1 and 2 -- 2 packs of 5 dozen. Pack 3: not in T-1.
-    expect(rowOf(res.body, 'article', fx.hankyId)).toMatchObject({ section: 'others', packs: 2, in_stock: 10, unit: 'doz' });
-    // The box and tape were seen on X and never since: Out on Y.
-    expect(rowOf(res.body, 'article', fx.boxId)).toMatchObject({ section: 'packaging', packs: 0, in_stock: 0 });
-    expect(rowOf(res.body, 'article', fx.tapeId)).toMatchObject({ section: 'others', packs: 0, in_stock: 0, demand: 0, status: 'OK' });
+    expect(res.body).toMatchObject({ live: true, last_count: fx.yesterday, scanned_today: 2 });
+    // Not linked yet: its own row, and nothing can be set against it.
+    expect(rowOf(res.body, 'article', fx.hankyId)).toMatchObject({
+      section: 'raw', packs: 3, qty: 15, unit: 'doz', need: null, after: null, status: 'Not linked',
+    });
+    // The box and tape went out on the last count: a row each, at no stock.
+    expect(rowOf(res.body, 'article', fx.boxId)).toMatchObject({
+      section: 'packaging', packs: 0, qty: 0, out_packs: 1, need: 10, after: -10, status: 'Short',
+      floors: [{ floor_id: fx.floorId, packs: 0, out_packs: 1, out_qty: 100 }],
+    });
+    expect(rowOf(res.body, 'article', fx.tapeId)).toMatchObject({ packs: 0, out_packs: 1, need: 0, after: 0, status: 'OK' });
+  });
+
+  test('a past day has stock only: open POs belong to no past day', async () => {
+    const res = await page(asAdmin, { date: fx.yesterday });
+    expect(res.body).toMatchObject({ live: false, sees: { need: false } });
+    // Held yesterday: pack 1, and pack 2, missed that day but found today.
+    expect(rowOf(res.body, 'article', fx.hankyId)).toMatchObject({ packs: 2, qty: 10 });
+    expect(JSON.stringify(res.body.rows)).not.toMatch(/"(need|after|status|pos)"/);
+    expect(res.body.rows.some((r) => r.kind === 'raw')).toBe(false);
   });
 
   test('demand is Open POs only, per PO, and an unmapped line is reported', async () => {
-    const res = await inHand();
+    const res = await page();
     const box = rowOf(res.body, 'article', fx.boxId);
-    expect(box).toMatchObject({ demand: 10, after: -10, status: 'Short' });
+    expect(box).toMatchObject({ need: 10, after: -10, status: 'Short' });
     expect(box.pos).toEqual([{ po_id: fx.openPo, vendor: fx.marketVendor, po_date: '2026-12-18', qty: 10 }]);
-    expect(rowOf(res.body, 'article', fx.barcodeId)).toMatchObject({ section: 'barcode', in_stock: 0, demand: 10, status: 'Short' });
-    expect(rowOf(res.body, 'raw', fx.rawId)).toMatchObject({ section: 'raw', unit: 'pcs', in_stock: 0, demand: 60, after: -60, status: 'Short', articles: [] });
+    expect(rowOf(res.body, 'article', fx.barcodeId)).toMatchObject({ section: 'barcode', qty: 0, need: 10, status: 'Short' });
+    expect(rowOf(res.body, 'raw', fx.rawId)).toMatchObject({ section: 'raw', unit: 'pcs', qty: 0, need: 60, after: null, status: 'Not linked', articles: [] });
     expect(res.body.open_po_count).toBeGreaterThanOrEqual(1);
     expect(res.body.unmapped_samples).toEqual(expect.arrayContaining([
       expect.objectContaining({ po_id: fx.openPo, item_code: fx.unmappedCode, qty: 4 }),
     ]));
   });
 
-  test('In Hand counts the stickered Raw Material articles not yet linked; Stock Setup lists every article, with a suggestion where it may link', async () => {
-    expect((await inHand()).body.unlinked_count).toBe(1);
+  test('demand read once and multiplied here equals the joins in SQL', async () => {
+    // A SKU naming one box twice over (packaging and barcode recipes share the
+    // id space), on a second PO with a repeated line and one with no lines.
+    const sku = await asAdmin(request(app).post('/api/products')).send({
+      sku_code: `SS-SKU2-${fx.tag}`, description: 'Second', requirements: [{ raw_product_id: fx.rawId, qty: 2 }],
+      packaging_requirements: [{ packaging_raw_material_id: fx.boxId, qty: 3 }],
+      barcode_requirements: [{ packaging_raw_material_id: fx.barcodeId, qty: 1 }],
+    });
+    expect(sku.body).toHaveProperty('id');
+    const code = `SSCODE2${fx.tag}`;
+    await asAdmin(request(app).post('/api/product-vendor-codes')).send({ product_id: Number(sku.body.id), vendor: fx.marketVendor, vendor_item_code: code });
+    const extra = [await marketplacePo('Open', [[code, 7], [fx.itemCode, 1], [code, 2]]), await marketplacePo('Open', [])];
+    try {
+      const joined = async (recipe, idCol) => (await db.execute(`
+        SELECT ${idCol} AS id, po.po_id, po.vendor, po.po_date, SUM(l.qty * req.qty) AS qty
+          FROM marketplace_pos po
+          JOIN marketplace_po_lines l    ON l.po_id = po.po_id
+          JOIN product_vendor_codes pvc  ON pvc.vendor = po.vendor AND pvc.vendor_item_code = l.item_code
+          JOIN products p                ON p.id = pvc.product_id
+          JOIN ${recipe} req            ON req.product_id = p.id
+         WHERE po.status = 'Open' GROUP BY ${idCol}, po.po_id`)).rows
+        .map((r) => [Number(r.id), r.po_id, r.vendor, r.po_date, Number(r.qty)]);
+      const flat = (items) => [...items].flatMap(([id, d]) => d.pos.map((p) => [id, p.po_id, p.vendor, p.po_date, p.qty]));
+      const order = (a, b) => a[0] - b[0] || String(a[1]).localeCompare(String(b[1]));
+      const d = await openDemand();
+      const articles = await joined(`(SELECT product_id, packaging_raw_material_id, qty FROM product_packaging_requirements
+        UNION ALL SELECT product_id, packaging_raw_material_id, qty FROM product_barcode_requirements)`, 'req.packaging_raw_material_id');
+      expect(articles.length).toBeGreaterThan(2);
+      expect(flat(d.articles).sort(order)).toEqual(articles.sort(order));
+      expect(flat(d.raw).sort(order)).toEqual((await joined('product_requirements', 'req.raw_product_id')).sort(order));
+      expect(d.articles.get(fx.boxId).total).toBe(10 + 27 + 1);
+      expect(d.open_po_count).toBe(Number((await db.execute("SELECT COUNT(*) AS n FROM marketplace_pos WHERE status = 'Open'")).rows[0].n));
+      expect(d.unmapped.filter((u) => u.item_code === fx.unmappedCode)).toHaveLength(1);
+    } finally {
+      for (const po of extra) {
+        await db.execute({ sql: 'DELETE FROM marketplace_po_lines WHERE po_id = ?', args: [po] });
+        await db.execute({ sql: 'DELETE FROM marketplace_pos WHERE po_id = ?', args: [po] });
+      }
+      await db.execute({ sql: 'DELETE FROM product_vendor_codes WHERE product_id = ?', args: [Number(sku.body.id)] });
+      await db.execute({ sql: 'DELETE FROM products WHERE id = ?', args: [Number(sku.body.id)] });
+    }
+  });
+
+  test('the page counts the Raw Material articles in stock not yet linked; Stock Setup lists every article, with a suggestion where it may link', async () => {
+    expect((await page()).body.unlinked_count).toBe(1);
     const res = await stockSetup();
     expect(res.status).toBe(200);
     expect(res.body.stock_date).toBe(fx.yesterday);
@@ -380,7 +442,7 @@ describe('In Hand: T-1 stock against open POs', () => {
       section: 'raw', linkable: true, packs: 2, qty: 10, unit_metric: 'doz',
       raw_product_id: null, raw_product_name: null, suggested_raw_product_id: fx.rawId, min_stock: null,
     });
-    // Every other article In Hand counts is a row too, in its category's
+    // Every other article the Stock page lists is a row too, in its category's
     // section, with nothing to link -- the barcode though never stickered,
     // since a recipe names it.
     expect(row(fx.tapeId)).toMatchObject({ section: 'others', linkable: false, suggested_raw_product_id: null, unit_metric: 'pcs' });
@@ -446,13 +508,19 @@ describe('Linking articles to raw products (Stock Setup)', () => {
     });
     expect(audit[0]).toMatchObject({ action_type: 'PACKAGING_RAW_MATERIAL_RAW_LINK', description: `${fx.rawItem} · 1200 ${fx.rawName} counts as raw product ${fx.rawName}` });
 
-    const hand = await inHand();
+    const hand = await page();
     expect(rowOf(hand.body, 'article', fx.hankyId)).toBeUndefined();
     expect(hand.body.unlinked_count).toBe(0);
-    // 2 packs x 5 dozen = 120 pcs, against 60 pcs for the open PO.
+    // 3 packs x 5 dozen = 180 pcs, against 60 pcs for the open PO.
     const raw = rowOf(hand.body, 'raw', fx.rawId);
-    expect(raw).toMatchObject({ in_stock: 120, packs: 2, demand: 60, after: 60, status: 'OK' });
-    expect(raw.articles).toEqual([{ id: fx.hankyId, label: `${fx.rawItem} · 1200 ${fx.rawName}`, unit_metric: 'doz', packs: 2, qty: 10, pieces: 120, min_stock: null }]);
+    expect(raw).toMatchObject({ qty: 180, packs: 3, need: 60, after: 120, status: 'OK' });
+    expect(raw.articles).toEqual([expect.objectContaining({
+      id: fx.hankyId, label: `${fx.rawItem} · 1200 ${fx.rawName}`, unit: 'doz', packs: 3, qty: 15, min_stock: null,
+      floors: [expect.objectContaining({ floor_id: fx.floorId, packs: 3, qty: 15 })],
+    })]);
+    // With no need to show, it is a row like any other.
+    const flat = (await page(asAdmin, { date: fx.yesterday })).body;
+    expect(rowOf(flat, 'article', fx.hankyId)).toMatchObject({ packs: 2 });
 
     // Stock Setup still lists it -- linked now, with no suggestion -- and it
     // keeps a minimum of its own (none yet).
@@ -503,7 +571,7 @@ describe('Minimums (Stock Setup): per article, in its own unit', () => {
 
   test('needs Purchase Config edit; Procurement Status edit is not enough', async () => {
     const asProcurement = await userWithPages({ procurement: 'edit' });
-    expect((await inHand(asProcurement)).status).toBe(200);
+    expect((await page(asProcurement)).status).toBe(200);
     expect((await saveSetup([{ id: fx.tapeId, min_stock: 24 }], asProcurement)).status).toBe(403);
     const asConfigViewer = await userWithPages({ purchase_config: 'view' });
     expect((await saveSetup([{ id: fx.tapeId, min_stock: 24 }], asConfigViewer)).status).toBe(403);
@@ -513,13 +581,13 @@ describe('Minimums (Stock Setup): per article, in its own unit', () => {
     const set = await saveSetup([{ id: fx.tapeId, min_stock: '24' }]);
     expect(set.status).toBe(200);
     expect(set.body).toEqual({ updated: 1 });
-    expect(rowOf((await inHand()).body, 'article', fx.tapeId)).toMatchObject({ in_stock: 0, min_stock: 24, status: 'Below minimum' });
+    expect(rowOf((await page()).body, 'article', fx.tapeId)).toMatchObject({ qty: 0, min_stock: 24, status: 'Below minimum' });
     expect((await stockSetup()).body.rows.find((r) => r.id === fx.tapeId)).toMatchObject({ min_stock: 24, unit_metric: 'pcs' });
     // The same again writes nothing.
     expect((await saveSetup([{ id: fx.tapeId, min_stock: 24 }])).body).toEqual({ updated: 0 });
 
     expect((await saveSetup([{ id: fx.tapeId, min_stock: '' }])).body).toEqual({ updated: 1 });
-    expect(rowOf((await inHand()).body, 'article', fx.tapeId)).toMatchObject({ min_stock: null, status: 'OK' });
+    expect(rowOf((await page()).body, 'article', fx.tapeId)).toMatchObject({ min_stock: null, status: 'OK' });
 
     const { rows } = await db.execute({
       sql: "SELECT description FROM audit_logs WHERE action_type = 'STOCK_MINIMUM_UPDATE' AND entity_type = 'packaging_raw_material' AND entity_id = ? ORDER BY id",
@@ -533,11 +601,11 @@ describe('Minimums (Stock Setup): per article, in its own unit', () => {
 
   test("a raw product's minimum is its linked articles', in pieces, added up", async () => {
     // The hanky counts as the raw product (linked above) and still takes a
-    // minimum of its own: 10 doz = 120 pcs, against 60 pcs left after the PO.
-    expect((await saveSetup([{ id: fx.hankyId, min_stock: 10 }])).body).toEqual({ updated: 1 });
-    const raw = rowOf((await inHand()).body, 'raw', fx.rawId);
-    expect(raw).toMatchObject({ in_stock: 120, after: 60, min_stock: 120, status: 'Below minimum' });
-    expect(raw.articles).toEqual([expect.objectContaining({ id: fx.hankyId, min_stock: 10 })]);
+    // minimum of its own: 12 doz = 144 pcs, against 120 pcs left after the PO.
+    expect((await saveSetup([{ id: fx.hankyId, min_stock: 12 }])).body).toEqual({ updated: 1 });
+    const raw = rowOf((await page()).body, 'raw', fx.rawId);
+    expect(raw).toMatchObject({ qty: 180, after: 120, min_stock: 144, status: 'Below minimum' });
+    expect(raw.articles).toEqual([expect.objectContaining({ id: fx.hankyId, min_stock: 12 })]);
 
     // A second article, in pieces, linked and given a minimum in one row: its
     // 6 pcs are added, and each change is its own audit row.
@@ -546,7 +614,7 @@ describe('Minimums (Stock Setup): per article, in its own unit', () => {
       [fx.rawItem],
     );
     expect((await saveSetup([{ id: loose, raw_product_id: fx.rawId, min_stock: 6 }])).body).toEqual({ updated: 1 });
-    expect(rowOf((await inHand()).body, 'raw', fx.rawId)).toMatchObject({ min_stock: 126, status: 'Below minimum' });
+    expect(rowOf((await page()).body, 'raw', fx.rawId)).toMatchObject({ min_stock: 150, status: 'Below minimum' });
     const { rows: audits } = await db.execute({
       sql: "SELECT action_type FROM audit_logs WHERE entity_type = 'packaging_raw_material' AND entity_id = ? ORDER BY id",
       args: [loose],
@@ -555,15 +623,15 @@ describe('Minimums (Stock Setup): per article, in its own unit', () => {
 
     // Both cleared, the raw product has none and is OK again.
     expect((await saveSetup([{ id: fx.hankyId, min_stock: '' }, { id: loose, raw_product_id: null, min_stock: null }])).body).toEqual({ updated: 2 });
-    expect(rowOf((await inHand()).body, 'raw', fx.rawId)).toMatchObject({ min_stock: null, status: 'OK' });
+    expect(rowOf((await page()).body, 'raw', fx.rawId)).toMatchObject({ min_stock: null, status: 'OK' });
   });
 
-  test('a section reads Short first, then Below minimum, then OK', async () => {
-    const { rows } = (await inHand()).body;
+  test('a section reads Short first, then Below minimum, then OK, then Not linked', async () => {
+    const { rows } = (await page()).body;
     const order = ['raw', 'packaging', 'barcode', 'others'];
     const sections = rows.map((r) => order.indexOf(r.section));
     expect(sections).toEqual([...sections].sort((a, b) => a - b));
-    const rank = { Short: 0, 'Below minimum': 1, OK: 2 };
+    const rank = { Short: 0, 'Below minimum': 1, OK: 2, 'Not linked': 3 };
     for (const section of order) {
       const ranks = rows.filter((r) => r.section === section).map((r) => rank[r.status]);
       expect(ranks).toEqual([...ranks].sort((a, b) => a - b));

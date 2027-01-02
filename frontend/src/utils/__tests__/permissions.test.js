@@ -62,7 +62,7 @@ describe('permissions mirror', () => {
     expect(userCan({ roles: ['Employee'] }, PAGE.PURCHASE_CONFIG)).toBe(false);
     expect(userCan({ roles: ['Employee'] }, PAGE.STOCK_VALUE)).toBe(false);
     expect(userCan({ roles: ['Employee'] }, [PAGE.STOCK, PAGE.STOCK_VALUE])).toBe(true);
-    // Stock Value alone opens the Stock page (its route takes either key).
+    // Stock Value alone opens the Stock page (its route takes any of its keys).
     expect(userCan({ roles: ['Viewer'], pages: { stock_value: 'view' } }, [PAGE.STOCK, PAGE.STOCK_VALUE])).toBe(true);
     expect(userCan({ roles: ['Viewer'], pages: { stock_value: 'view' } }, PAGE.STOCK)).toBe(false);
     expect(topLevel('stock')).toBe('view');

@@ -8,7 +8,7 @@ const { differences } = require('../src/services/stockDaily.service');
 const { RATE_MAX } = require('../src/services/stockRates.service');
 
 // Stock value in rupees (migration 109): the rate card, floors in warehouses,
-// and GET /api/stock/value. The rules under test:
+// and the Stock page's value (GET /api/stock). The rules under test:
 //   A rate is rupees per the article's own unit, set by an Admin, every
 //   change kept and dated -- the rate in force on day D is the newest dated on
 //   or before D. A same-day change replaces that day's rate only.
@@ -23,8 +23,8 @@ const { RATE_MAX } = require('../src/services/stockRates.service');
 //   A past day holds every pack seen on or before it AND on or after it -- one
 //   the scanner missed that day counts, in the warehouse it turned up in next
 //   (2026-12-20).
-//   The Stock Value page is grantable (111); rupees -- rates, values, totals --
-//   are Admin/Owner only, never sent to anyone else.
+//   Past days are for whoever holds Stock Value (111); rupees -- rates, values,
+//   totals -- are Admin/Owner only, never sent to anyone else.
 // Messages are asserted verbatim where src/utils/stockRates.js mirrors them.
 
 let adminToken;
@@ -46,7 +46,7 @@ const scan = (floorId, keys) => asStation(request(app).post('/api/station/counts
 // `effective_date` is sent only to prove the server ignores it.
 const upload = (rows, effective_date, as = asAdmin) => as(request(app).post('/api/stock-rates/bulk')).send({ rows, effective_date });
 const putRate = (id, body) => asAdmin(request(app).put(`/api/stock-rates/${id}`)).send(body);
-const value = (query = {}, as = asAdmin) => as(request(app).get('/api/stock/value')).query(query);
+const value = (query = {}, as = asAdmin) => as(request(app).get('/api/stock')).query(query);
 
 const insertId = async (sql, args) => Number((await db.execute({ sql, args })).rows[0].id);
 const sqlDate = async (expr) => (await db.execute(`SELECT ${expr} AS d`)).rows[0].d;
@@ -80,7 +80,18 @@ async function batchWithKeys({ articleId, packSize, labels }) {
   return rows.map((r) => String(r.label_key));
 }
 
-const valueRow = (body, warehouseId, articleId) => body.rows.find((r) => r.warehouse_id === warehouseId && r.article_id === articleId);
+// An article's figures in one warehouse: its floors there, added up.
+const articlesOf = (body) => body.rows.flatMap((r) => r.articles || [r]);
+function valueRow(body, warehouseId, articleId) {
+  const a = articlesOf(body).find((r) => r.id === articleId);
+  const here = (a?.floors || []).filter((f) => f.warehouse_id === warehouseId && f.packs > 0);
+  if (!here.length) return undefined;
+  const sum = (k) => here.reduce((n, f) => n + f[k], 0);
+  return {
+    packs: sum('packs'), qty: sum('qty'), unit: a.unit, warehouse_name: here[0].warehouse_name,
+    rate: a.rate, rate_date: a.rate_date, value: a.rate == null ? null : sum('value'),
+  };
+}
 const warehouseOf = (body, warehouseId) => body.warehouses.find((w) => w.warehouse_id === warehouseId);
 
 beforeAll(async () => {
@@ -321,16 +332,20 @@ describe('Floors belong to a warehouse', () => {
 });
 
 describe('Stock value', () => {
-  test('the Stock Value page: an Employee is not given it by default, a station token never', async () => {
-    expect((await value({}, asEmployee)).status).toBe(403);
+  test('an Employee sees stock but no rupee and no past day; a station token nothing', async () => {
+    const res = await value({}, asEmployee);
+    expect(res.status).toBe(200);
+    expect(res.body.sees).toMatchObject({ past: false, value: false });
+    expect((await value({ date: fx.yesterday }, asEmployee)).status).toBe(403);
     expect((await value({}, asStation)).status).toBe(401);
   });
 
   test('before any scan nothing is in stock -- stickers alone are worth nothing', async () => {
     const res = await value();
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ date: fx.today, live: true, priced: true, days: [], rows: [] });
-    expect(res.body.totals).toEqual({ packs: 0, value: 0, missing_rate_articles: 0, missing_rate_packs: 0, no_warehouse_packs: 0 });
+    expect(res.body).toMatchObject({ date: fx.today, live: true, days: [], warehouses: [], sees: { past: true, value: true } });
+    expect(articlesOf(res.body).filter((r) => r.packs > 0)).toEqual([]);
+    expect(res.body.totals).toEqual({ packs: 0, value: 0, missing_rate_articles: 0, missing_rate_packs: 0 });
   });
 
   test('live: per warehouse and article, at the rate in force today', async () => {
@@ -349,7 +364,7 @@ describe('Stock value', () => {
     expect(res.status).toBe(200);
     // Socks 5 doz x 250 = 1250. Box 100 pcs x 2.5 = 250.
     expect(valueRow(res.body, fx.panchal, fx.socksId)).toMatchObject({
-      packs: 1, qty: 5, unit_metric: 'doz', rate: 250, rate_date: fx.today, value: 1250, warehouse_name: 'Panchal',
+      packs: 1, qty: 5, unit: 'doz', rate: 250, rate_date: fx.today, value: 1250, warehouse_name: 'Panchal',
     });
     expect(valueRow(res.body, fx.panchal, fx.boxId)).toMatchObject({ packs: 1, qty: 100, rate: 2.5, value: 250 });
     expect(valueRow(res.body, fx.swastik, fx.socksId)).toMatchObject({ packs: 1, qty: 5, value: 1250 });
@@ -357,11 +372,11 @@ describe('Stock value', () => {
     // No rate: counted, not valued. No warehouse: its own group.
     expect(valueRow(res.body, null, fx.noRateId)).toMatchObject({ packs: 1, qty: 10, rate: null, value: null, warehouse_name: null });
 
-    expect(warehouseOf(res.body, fx.panchal)).toMatchObject({ packs: 2, value: 1500, missing_rate_packs: 0 });
+    expect(warehouseOf(res.body, fx.panchal)).toMatchObject({ packs: 2, value: 1500, warehouse_name: 'Panchal' });
     expect(warehouseOf(res.body, fx.swastik)).toMatchObject({ packs: 2, value: 1500 });
-    expect(warehouseOf(res.body, null)).toMatchObject({ packs: 1, value: 0, missing_rate_packs: 1 });
+    expect(warehouseOf(res.body, null)).toMatchObject({ packs: 1, value: 0 });
     expect(res.body.warehouses[res.body.warehouses.length - 1].warehouse_id).toBeNull(); // listed last
-    expect(res.body.totals).toEqual({ packs: 5, value: 3000, missing_rate_articles: 1, missing_rate_packs: 1, no_warehouse_packs: 1 });
+    expect(res.body.totals).toEqual({ packs: 5, value: 3000, missing_rate_articles: 1, missing_rate_packs: 1 });
   });
 
   test("a past count day: that day's packs, where they were scanned, at that day's rates", async () => {
@@ -371,7 +386,7 @@ describe('Stock value', () => {
     // Yesterday socks were 200 a dozen, and boxes had no rate yet.
     expect(valueRow(res.body, fx.panchal, fx.socksId)).toMatchObject({ packs: 2, qty: 10, rate: 200, rate_date: fx.yesterday, value: 2000 });
     expect(valueRow(res.body, fx.swastik, fx.boxId)).toMatchObject({ packs: 1, rate: null, value: null });
-    expect(res.body.totals).toEqual({ packs: 4, value: 2000, missing_rate_articles: 2, missing_rate_packs: 2, no_warehouse_packs: 1 });
+    expect(res.body.totals).toEqual({ packs: 4, value: 2000, missing_rate_articles: 2, missing_rate_packs: 2 });
   });
 
   test('date validation: a real date, not in the future, and a day with a count', async () => {
@@ -408,7 +423,7 @@ describe('Stock value', () => {
     expect(valueRow(after.body, fx.swastik, fx.boxId)).toBeUndefined();
     // The tape, last seen on day 1, went Out on day 2.
     expect(valueRow(after.body, null, fx.noRateId)).toBeUndefined();
-    expect(after.body.totals).toEqual({ packs: 4, value: 2000, missing_rate_articles: 1, missing_rate_packs: 2, no_warehouse_packs: 0 });
+    expect(after.body.totals).toEqual({ packs: 4, value: 2000, missing_rate_articles: 1, missing_rate_packs: 2 });
 
     // Day 1 is unchanged: what was scanned on it, where it was scanned.
     const day1 = await value({ date: fx.twoDaysAgo });
@@ -435,15 +450,17 @@ describe('Stock value', () => {
     for (const query of [{}, { date: fx.yesterday }]) {
       const [mine, admins] = await Promise.all([value(query, asViewer), value(query)]);
       expect(mine.status).toBe(200);
-      expect(mine.body).toMatchObject({ date: admins.body.date, live: admins.body.live, days: admins.body.days, priced: false });
-      expect(mine.body).not.toHaveProperty('totals');
-      // Same packs and quantity, row for row -- minus the rupees.
-      expect(mine.body.rows).toEqual(admins.body.rows.map(({ rate, rate_date, value: v, ...rest }) => rest));
+      expect(mine.body).toMatchObject({
+        date: admins.body.date, live: admins.body.live, days: admins.body.days, sees: { past: true, need: false, value: false },
+      });
+      // Same packs and quantity, floor for floor -- minus the rupees.
+      const bare = (body) => articlesOf(body).filter((a) => a.packs > 0)
+        .map((a) => [a.id, a.packs, a.qty, a.floors.map((f) => [f.floor_id, f.packs, f.qty])]).sort((a, b) => a[0] - b[0]);
+      expect(bare(mine.body)).toEqual(bare(admins.body));
       expect(mine.body.warehouses).toEqual(admins.body.warehouses.map((w) => ({ warehouse_id: w.warehouse_id, warehouse_name: w.warehouse_name })));
-      expect(JSON.stringify(mine.body)).not.toMatch(/rate|value|missing/);
+      const { sees: _s, ...rest } = mine.body;
+      expect(JSON.stringify(rest)).not.toMatch(/"(rate|rate_date|value|totals|missing[a-z_]*|need|demand|pos)"/);
     }
-    // Current stock is a page of its own: not given, not reached.
-    expect((await asViewer(request(app).get('/api/stock/summary'))).status).toBe(403);
     expect((await asViewer(request(app).get('/api/stock-rates'))).status).toBe(403);
   });
 
