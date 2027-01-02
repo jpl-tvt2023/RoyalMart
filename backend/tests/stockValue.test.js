@@ -4,6 +4,7 @@ const request = require('supertest');
 const bcrypt = require('bcryptjs');
 const app = require('../app');
 const { db } = require('./helpers/db');
+const { differences } = require('../src/services/stockDaily.service');
 const { RATE_MAX } = require('../src/services/stockRates.service');
 
 // Stock value in rupees (migration 109): the rate card, floors in warehouses,
@@ -49,6 +50,9 @@ const value = (query = {}, as = asAdmin) => as(request(app).get('/api/stock/valu
 
 const insertId = async (sql, args) => Number((await db.execute({ sql, args })).rows[0].id);
 const sqlDate = async (expr) => (await db.execute(`SELECT ${expr} AS d`)).rows[0].d;
+
+// Whatever a test did, the saved summary (119) still agrees with the scans.
+afterEach(async () => { expect(await differences(db)).toEqual([]); });
 
 // Midnight: every count moves back one day (as in stockCount.test.js).
 async function nextDay() {

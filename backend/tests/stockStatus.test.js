@@ -2,6 +2,7 @@ const request = require('supertest');
 const bcrypt = require('bcryptjs');
 const app = require('../app');
 const { db } = require('./helpers/db');
+const { differences } = require('../src/services/stockDaily.service');
 const { stageHolder } = require('./helpers/stageParty');
 const {
   STOCK_STATUS, MIN_STOCK_MAX, MIN_STOCK_DECIMALS,
@@ -52,6 +53,9 @@ const scan = (keys) => asStation(request(app).post('/api/station/counts/today/sc
 const insertId = async (sql, args) => Number((await db.execute({ sql, args })).rows[0].id);
 const sqlDate = async (expr) => (await db.execute(`SELECT ${expr} AS d`)).rows[0].d;
 const rowOf = (body, kind, id) => body.rows.find((r) => r.kind === kind && r.id === id);
+
+// Whatever a test did, the saved summary (119) still agrees with the scans.
+afterEach(async () => { expect(await differences(db)).toEqual([]); });
 
 // Midnight: every count moves back one day (as in stockCount.test.js).
 async function nextDay() {
