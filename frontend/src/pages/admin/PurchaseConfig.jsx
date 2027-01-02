@@ -11,23 +11,25 @@ import StockSetupTab from '../Configurations/StockSetupTab';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useRBAC } from '../../hooks/useRBAC';
 import { PAGE } from '../../utils/permissions';
+import { BARCODE_STATION_ON } from '../../utils/features';
 import {
   listCompanies, createCompany, updateCompany, deleteCompany,
 } from '../../api/companies.api';
 
+// `barcodeStation` tabs are left out while the station is paused (utils/features.js).
 const TABS = [
   { key: 'global', label: 'Global' },
   { key: 'outboundProducts', label: 'Outbound Product List' },
   { key: 'stitchingPrefixes', label: 'Stitching Prefixes' },
   { key: 'stitchingParties', label: 'Stitching Parties' },
   { key: 'warehouses', label: 'Warehouses' },
-  { key: 'floors', label: 'Floors' },
+  { key: 'floors', label: 'Floors', barcodeStation: true },
   // What Stocks -> Stock Status reads: article -> raw product links and the
   // minimums (114, client 2026-12-20 -- "on a separate page").
-  { key: 'stockSetup', label: 'Stock Setup' },
+  { key: 'stockSetup', label: 'Stock Setup', barcodeStation: true },
   // The PIN stays with Admin/Owner even when Purchase Config is given to a role (111).
-  { key: 'barcodeStation', label: 'Barcode Station', adminOnly: true },
-];
+  { key: 'barcodeStation', label: 'Barcode Station', adminOnly: true, barcodeStation: true },
+].filter((t) => BARCODE_STATION_ON || !t.barcodeStation);
 
 const SUBTITLES = {
   global: 'Company master data',

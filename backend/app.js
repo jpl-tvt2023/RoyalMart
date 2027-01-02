@@ -5,6 +5,7 @@ const helmet = require('helmet');
 const cookieParser = require('cookie-parser');
 const errorHandler = require('./src/middleware/errorHandler');
 const { globalLimiter } = require('./src/middleware/rateLimit');
+const { barcodeStationGate } = require('./src/middleware/barcodeStationGate');
 
 const app = express();
 
@@ -57,14 +58,16 @@ app.use('/api/bill-files', require('./src/routes/billFiles.routes'));
 app.use('/api/packaging-raw-materials', require('./src/routes/packagingRawMaterials.routes'));
 app.use('/api/audit-logs',   require('./src/routes/audit.routes'));
 app.use('/api/integration',  require('./src/routes/integration.routes'));
+// barcodeStationGate: PAUSED until further notice (2027-01-02) -- the routes it
+// guards answer 503 unless BARCODE_STATION_ENABLED=true.
 // Public Barcode Station (098): no user login -- its own PIN-issued device token.
-app.use('/api/station',      require('./src/routes/station.routes'));
+app.use('/api/station',      barcodeStationGate, require('./src/routes/station.routes'));
 // ...and its Admin side: the only place barcode keys can be viewed (Admin/Owner).
-app.use('/api/label-batches', require('./src/routes/labelBatches.routes'));
+app.use('/api/label-batches', barcodeStationGate, require('./src/routes/labelBatches.routes'));
 // Stock from the daily counts (102): results for everyone, the rest Admin/Owner.
-app.use('/api/stock',        require('./src/routes/stockReports.routes'));
+app.use('/api/stock',        barcodeStationGate, require('./src/routes/stockReports.routes'));
 // The stock rate card (109): rupees per article unit, Admin/Owner only.
-app.use('/api/stock-rates',  require('./src/routes/stockRates.routes'));
+app.use('/api/stock-rates',  barcodeStationGate, require('./src/routes/stockRates.routes'));
 // Stock Status (114): T-1 stock against open POs, and what is in transit.
 app.use('/api/stock-status', require('./src/routes/stockStatus.routes'));
 

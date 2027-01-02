@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
 const { allowRoles, requirePage, signedIn, ADMIN_ROLES } = require('../middleware/rbac');
+const { barcodeStationGate } = require('../middleware/barcodeStationGate');
 const cities  = require('../controllers/cities.controller');
 const vendors = require('../controllers/vendors.controller');
 const categories = require('../controllers/categories.controller');
@@ -81,26 +82,29 @@ router.post('/stitching-parties',       auth, canAdminOnly, stitchingParties.cre
 router.patch('/stitching-parties/:id',  auth, canAdminOnly, stitchingParties.update);
 router.delete('/stitching-parties/:id', auth, canAdminOnly, stitchingParties.remove);
 
+// Floors, Stock Setup and the Barcode Station settings pause with the station
+// (barcodeStationGate): only its stock uses them.
+//
 // Floors (098) -- where a Barcode Station batch is stored, printed on its
 // stickers. Deliberately separate from warehouses. Admin -> Purchase Config,
 // so writes are Admin/Owner only.
-router.get('/floors',        auth, canView,      floors.list);
-router.post('/floors',       auth, canAdminOnly, floors.create);
-router.patch('/floors/:id',  auth, canAdminOnly, floors.update);
-router.delete('/floors/:id', auth, canAdminOnly, floors.remove);
+router.get('/floors',        auth, canView,      barcodeStationGate, floors.list);
+router.post('/floors',       auth, canAdminOnly, barcodeStationGate, floors.create);
+router.patch('/floors/:id',  auth, canAdminOnly, barcodeStationGate, floors.update);
+router.delete('/floors/:id', auth, canAdminOnly, barcodeStationGate, floors.remove);
 
 // Stock Setup (114) -- one table of articles: which raw product each Raw
 // Material article counts as, and each article's minimum, both read by Stocks
 // -> Stock Status, saved together by one PATCH. Admin -> Purchase Config, so
 // its own See / Edit: unlike the masters above, the GET is not a shared lookup
 // (it carries stock), so it needs view.
-router.get('/stock-setup',   auth, requirePage('purchase_config', 'view'), stockStatus.setupList);
-router.patch('/stock-setup', auth, canAdminOnly, stockStatus.saveSetup);
+router.get('/stock-setup',   auth, requirePage('purchase_config', 'view'), barcodeStationGate, stockStatus.setupList);
+router.patch('/stock-setup', auth, canAdminOnly, barcodeStationGate, stockStatus.saveSetup);
 
 // Barcode Station settings (098) -- the shared PIN, sign-in lock and sticker
 // size. Admin/Owner only, reads included: nothing here is for anyone else.
-router.get('/barcode-station', auth, adminOnly, barcodeStationSettings.get);
-router.put('/barcode-station', auth, adminOnly, barcodeStationSettings.update);
+router.get('/barcode-station', auth, adminOnly, barcodeStationGate, barcodeStationSettings.get);
+router.put('/barcode-station', auth, adminOnly, barcodeStationGate, barcodeStationSettings.update);
 
 // Vendors master
 router.get('/vendors',       auth, canView,  vendors.list);

@@ -13,6 +13,7 @@ import { formatDateTime } from '../../utils/formatters';
 import {
   ADMIN_KIND, TAG_KIND, LEVEL_LABEL, roleNameError, descriptionError, ROLE_NAME_MAX, DESCRIPTION_MAX,
 } from '../../utils/permissions';
+import { PAUSED_PERMISSIONS } from '../../utils/features';
 import { useSessionState } from '../../hooks/useSessionState';
 
 // Admin/Owner only (111). Pick a role on the left, tick what it may See and
@@ -21,6 +22,10 @@ import { useSessionState } from '../../hooks/useSessionState';
 // on Stock, the Barcode Station PIN -- stay with Admin and Owner, so no role
 // can be given the power to promote itself. A change applies at once:
 // the server reads access live on every request.
+//
+// PAUSED_PERMISSIONS (the Barcode Station's stock pages, utils/features.js) are
+// not shown. A save replaces the role's whole set, so what the role holds on
+// them is still sent, and the quick sets leave them as they are.
 const inputCls = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#c1121f]/30 focus:border-[#c1121f]';
 const GROUP_ORDER = ['Inbound', 'Outbound', 'Stocks', 'Configurations', 'Admin'];
 const KIND_GROUPS = [
@@ -28,6 +33,7 @@ const KIND_GROUPS = [
   { title: 'Roles', kind: 'access' },
   { title: 'Tags', kind: TAG_KIND, note: 'Assignment qualifiers — no pages unless you give them some' },
 ];
+const shown = (row) => !PAUSED_PERMISSIONS.includes(row.key);
 const sameMatrix = (a, b) => {
   const ka = Object.keys(a || {}).filter((k) => a[k]);
   const kb = Object.keys(b || {}).filter((k) => b[k]);
@@ -66,8 +72,8 @@ export default function RolesPermissions() {
     const lockedRows = data?.locked || [];
     return GROUP_ORDER.map((g) => ({
       group: g,
-      pages: catalog.filter((p) => p.group === g),
-      locked: lockedRows.filter((p) => p.group === g),
+      pages: catalog.filter((p) => p.group === g && shown(p)),
+      locked: lockedRows.filter((p) => p.group === g && shown(p)),
     })).filter((g) => g.pages.length || g.locked.length);
   }, [data]);
 
@@ -85,9 +91,13 @@ export default function RolesPermissions() {
   const toggleSee = (page) => setLevel(page, draft[page.key] ? null : 'view');
   const toggleEdit = (page) => setLevel(page, draft[page.key] === 'edit' ? 'view' : 'edit');
   const setAll = (mode) => {
-    const catalog = data?.catalog || [];
-    if (mode === 'clear') { setDraft({}); return; }
-    setDraft(Object.fromEntries(catalog.map((p) => [p.key, mode === 'edit' ? p.levels[p.levels.length - 1] : 'view'])));
+    const levelFor = (p) => {
+      if (mode === 'clear') return null;
+      return mode === 'edit' ? p.levels[p.levels.length - 1] : 'view';
+    };
+    setDraft((d) => Object.fromEntries((data?.catalog || [])
+      .map((p) => [p.key, shown(p) ? levelFor(p) : d[p.key]])
+      .filter(([, level]) => level)));
   };
 
   const save = async () => {
@@ -236,7 +246,7 @@ export default function RolesPermissions() {
                   {g.note && <p className="px-2 pb-1 text-[11px] text-gray-400 leading-snug">{g.note}</p>}
                   {list.map((r) => {
                     const on = selected?.id === r.id;
-                    const pageCount = Object.keys(r.pages || {}).length;
+                    const pageCount = Object.keys(r.pages || {}).filter((key) => shown({ key })).length;
                     return (
                       <button
                         key={r.id}

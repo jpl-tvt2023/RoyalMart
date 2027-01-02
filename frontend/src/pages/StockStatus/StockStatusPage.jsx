@@ -1,5 +1,6 @@
 import AppShell from '../../components/layout/AppShell';
 import { useSessionState } from '../../hooks/useSessionState';
+import { BARCODE_STATION_ON } from '../../utils/features';
 import InHandTab from './InHandTab';
 import InTransitTab from './InTransitTab';
 import PurchaseOrdersTab from './PurchaseOrdersTab';
@@ -19,12 +20,15 @@ import PurchaseOrdersTab from './PurchaseOrdersTab';
 //                                 Packing.
 //   In Transit (Purchase Orders)  supplier orders not yet fully received.
 // Neither In Transit tab is ever added into In Hand.
+//
+// In Hand is left out while the Barcode Station, whose counts it reads, is
+// paused (utils/features.js).
 
 const TABS = [
-  { key: 'hand', label: 'In Hand', subtitle: 'Stock at the last finished count, against what open POs still need' },
+  { key: 'hand', label: 'In Hand', subtitle: 'Stock at the last finished count, against what open POs still need', barcodeStation: true },
   { key: 'transit', label: 'In Transit (stitching)', subtitle: 'Goods still in the Stitching workflow — Processing, Stitching and Packing' },
   { key: 'orders', label: 'In Transit (Purchase Orders)', subtitle: 'Supplier orders (outbound POs) not yet fully received' },
-];
+].filter((t) => BARCODE_STATION_ON || !t.barcodeStation);
 
 export default function StockStatusPage() {
   const [storedTab, setTab] = useSessionState('stockStatus.tab', 'hand');

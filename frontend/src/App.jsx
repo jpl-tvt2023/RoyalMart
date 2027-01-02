@@ -28,10 +28,12 @@ import OutboundPODetail from './pages/OutboundPOs/OutboundPODetail';
 import PackagingList from './pages/packaging/PackagingList';
 import BarcodeStationPage from './pages/BarcodeStation/BarcodeStationPage';
 import LabelPrintPage from './pages/BarcodeStation/LabelPrintPage';
+import StationPaused from './pages/BarcodeStation/StationPaused';
 import StockPage from './pages/Stock/StockPage';
 import StockRatesPage from './pages/StockRates/StockRatesPage';
 import StockStatusPage from './pages/StockStatus/StockStatusPage';
 import { PAGE } from './utils/permissions';
+import { BARCODE_STATION_ON } from './utils/features';
 import RolesPermissions from './pages/admin/RolesPermissions';
 
 export default function App() {
@@ -53,9 +55,10 @@ export default function App() {
           <Route path="/login" element={<Login />} />
 
           {/* Public: the Barcode Station (098) has no portal login. It unlocks
-              with its own PIN and talks to /api/station only. */}
-          <Route path="/barcode-station" element={<BarcodeStationPage />} />
-          <Route path="/barcode-station/print/:id" element={<LabelPrintPage />} />
+              with its own PIN and talks to /api/station only. Paused for now
+              (utils/features.js): both show a notice instead. */}
+          <Route path="/barcode-station" element={BARCODE_STATION_ON ? <BarcodeStationPage /> : <StationPaused />} />
+          <Route path="/barcode-station/print/:id" element={BARCODE_STATION_ON ? <LabelPrintPage /> : <StationPaused />} />
 
           <Route path="/force-reset" element={
             <ProtectedRoute><ForcePasswordReset /></ProtectedRoute>
@@ -147,14 +150,15 @@ export default function App() {
           {/* Stock from the daily counts (102). Two pages, one route: Current
               stock (PAGE.STOCK) and Stock value (PAGE.STOCK_VALUE) -- either
               opens it, and the page shows the tabs held. Rupees on Stock value
-              are Admin/Owner only, enforced by the server. */}
-          <Route path="/stock" element={
-            <ProtectedRoute page={[PAGE.STOCK, PAGE.STOCK_VALUE]}><StockPage /></ProtectedRoute>
-          } />
+              are Admin/Owner only, enforced by the server. Paused with the
+              Barcode Station, whose counts it reads, and so are the rates. */}
+          <Route path="/stock" element={BARCODE_STATION_ON
+            ? <ProtectedRoute page={[PAGE.STOCK, PAGE.STOCK_VALUE]}><StockPage /></ProtectedRoute>
+            : <Navigate to="/dashboard" replace />} />
           {/* The stock rate card (109): rupees per article, Admin/Owner only. */}
-          <Route path="/stock/rates" element={
-            <ProtectedRoute adminOnly><StockRatesPage /></ProtectedRoute>
-          } />
+          <Route path="/stock/rates" element={BARCODE_STATION_ON
+            ? <ProtectedRoute adminOnly><StockRatesPage /></ProtectedRoute>
+            : <Navigate to="/dashboard" replace />} />
           {/* Stock Status (114): T-1 stock against open POs, and what is in
               transit. Whoever sees Procurement Status sees it -- no key of its own. */}
           <Route path="/stock/status" element={

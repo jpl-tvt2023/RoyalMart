@@ -5,6 +5,7 @@ import {
   ShieldCheck, Gauge,
 } from 'lucide-react';
 import { PAGE, userCan } from './permissions';
+import { BARCODE_STATION_ON } from './features';
 
 export const ROLES = {
   ADMIN: 'Admin',
@@ -37,8 +38,14 @@ export const ADMIN_ONLY = [ROLES.ADMIN, ROLES.OWNER];
  * `page` is a key from utils/permissions.js -- the leaf shows when the user
  * may see that page. `adminOnly` is Admin/Owner. `always` is everyone.
  * A group is visible when at least one child is visible to the user.
+ * `barcodeStation` leaves are left out while the Barcode Station is paused
+ * (utils/features.js).
  */
-export const NAV = [
+const withoutPaused = (entries) => (BARCODE_STATION_ON ? entries : entries.map((e) => (
+  e.children ? { ...e, children: e.children.filter((c) => !c.barcodeStation) } : e
+)));
+
+export const NAV = withoutPaused([
   {
     label: 'Dashboard',
     path: '/dashboard',
@@ -141,13 +148,17 @@ export const NAV = [
         icon: Boxes,
         description: 'Stickered stock from the daily counts, today or on any past day',
         page: [PAGE.STOCK, PAGE.STOCK_VALUE],
+        barcodeStation: true,
       },
       {
         // Stock Status (114): the page whoever sees Procurement Status sees.
         label: 'Stock Status',
         path: '/stock/status',
         icon: Gauge,
-        description: 'Stock against open POs — what is short or below its minimum — and what is in transit',
+        // In Hand pauses with the Barcode Station; the In Transit tabs stay.
+        description: BARCODE_STATION_ON
+          ? 'Stock against open POs — what is short or below its minimum — and what is in transit'
+          : 'What is in transit — at Stitching, and on supplier orders',
         page: PAGE.PROCUREMENT,
       },
       {
@@ -156,6 +167,7 @@ export const NAV = [
         icon: IndianRupee,
         description: "Today's price per article — what stock is valued at",
         adminOnly: true,
+        barcodeStation: true,
       },
     ],
   },
@@ -220,7 +232,7 @@ export const NAV = [
       },
     ],
   },
-];
+]);
 
 // May `user` see this NAV leaf (or route)?
 export function canSeeLeaf(user, leaf) {
