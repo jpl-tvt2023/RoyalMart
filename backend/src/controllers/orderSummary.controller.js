@@ -115,6 +115,31 @@ const SORT_COLUMNS = {
   total_qty:           '(SELECT COALESCE(SUM(qty),0) FROM marketplace_po_lines WHERE po_id = p.po_id)',
 };
 
+// When the current Office POC was assigned (UTC, like updated_at), for the XLSX
+// export. Not stored: read off the latest audit diff that set office_poc
+// (updateOne and bulkUpdate both log one). Blank when nobody is assigned, or
+// the assignment predates field diffs (029).
+//
+// The + in +a.timestamp matters. Without it SQLite sorts by using
+// idx_audit_entity_ts, which reads every PO's history for each PO listed (8.6M
+// rows a request). With it, it uses idx_audit_entity_ref: this PO's rows only.
+const OFFICE_POC_ASSIGNED_AT_SQL = `
+  CASE WHEN p.office_poc IS NULL THEN NULL ELSE (
+    SELECT a.timestamp
+    FROM audit_logs a, json_each(a.changes) c
+    WHERE a.entity_type = 'marketplace_po' AND a.entity_ref = p.po_id
+      AND json_extract(c.value, '$.field') = 'office_poc'
+      AND json_extract(c.value, '$.new') IS NOT NULL
+    ORDER BY +a.timestamp DESC, a.id DESC LIMIT 1
+  ) END`;
+
+// Joined for their names, which the list can also be sorted by.
+const NAME_JOINS_SQL = `
+  LEFT JOIN users op ON op.id = p.office_poc
+  LEFT JOIN users wp ON wp.id = p.warehouse_poc
+  LEFT JOIN couriers cr ON cr.id = p.courier_id
+  LEFT JOIN users ub ON ub.id = p.updated_by`;
+
 async function list(req, res, next) {
   try {
     const {
@@ -180,10 +205,19 @@ async function list(req, res, next) {
     addExpiryFilter(req.query, conditions, args);
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
 
-    const orderBy = buildOrderBy(req.query, SORT_COLUMNS);
+    // po_id breaks ties, so a PO is never on two pages or on none.
+    const orderBy = `${buildOrderBy(req.query, SORT_COLUMNS)}, p.po_id`;
     const pag = buildPagination(req.query);
 
-    const baseSelect = `
+    // Turso bills every row read, so a page picks its POs first and only then
+    // joins and totals the lines of those.
+    const pageWhere = `WHERE p.po_id IN (
+      SELECT p.po_id FROM marketplace_pos p ${NAME_JOINS_SQL}
+      ${where}
+      ORDER BY ${orderBy} LIMIT ? OFFSET ?
+    )`;
+
+    const select = `
       SELECT p.po_id, p.vendor, p.vendor_po_id, p.po_date, p.po_expiry_date,
              p.pickup_date, COALESCE(p.pickup_date, p.po_expiry_date) AS expiry_or_pickup,
              p.city, p.status, p.dispatch_date,
@@ -201,18 +235,8 @@ async function list(req, res, next) {
              ub.name AS updated_by_name,
              (SELECT COUNT(*)            FROM marketplace_po_lines WHERE po_id = p.po_id) AS line_count,
              (SELECT COALESCE(SUM(qty),0) FROM marketplace_po_lines WHERE po_id = p.po_id) AS total_qty,
-             -- When the current Office POC was assigned (UTC, like updated_at),
-             -- for the XLSX export. Not stored: read off the latest audit diff
-             -- that set office_poc (updateOne and bulkUpdate both log one). Blank
-             -- when nobody is assigned, or the assignment predates field diffs (029).
-             CASE WHEN p.office_poc IS NULL THEN NULL ELSE (
-               SELECT a.timestamp
-               FROM audit_logs a, json_each(a.changes) c
-               WHERE a.entity_type = 'marketplace_po' AND a.entity_ref = p.po_id
-                 AND json_extract(c.value, '$.field') = 'office_poc'
-                 AND json_extract(c.value, '$.new') IS NOT NULL
-               ORDER BY a.timestamp DESC, a.id DESC LIMIT 1
-             ) END AS office_poc_assigned_at,
+             -- Only the XLSX export shows it, and that asks for page_size=all.
+             ${pag.paginated ? '' : `${OFFICE_POC_ASSIGNED_AT_SQL} AS office_poc_assigned_at,`}
              -- On the RTV page right now (092): it qualifies and has its row.
              -- The GRN page highlights these, and warns before a save that
              -- would take one off.
@@ -220,21 +244,18 @@ async function list(req, res, next) {
              CASE WHEN rt.id IS NOT NULL AND ${RTV_QUALIFIES_SQL} THEN 1 ELSE 0 END AS in_rtv
       FROM marketplace_pos p
       LEFT JOIN rtv_returns rt ON rt.po_id = p.po_id
-      LEFT JOIN users op ON op.id = p.office_poc
-      LEFT JOIN users wp ON wp.id = p.warehouse_poc
-      LEFT JOIN couriers cr ON cr.id = p.courier_id
-      LEFT JOIN users ub ON ub.id = p.updated_by
-      ${where}
+      ${NAME_JOINS_SQL}
+      ${pag.paginated ? pageWhere : where}
       ORDER BY ${orderBy}
     `;
 
     if (!pag.paginated) {
-      const { rows } = await db.execute({ sql: baseSelect, args });
+      const { rows } = await db.execute({ sql: select, args });
       return res.json({ rows, total: rows.length, page: 1, page_size: rows.length });
     }
 
     const [{ rows: pageRows }, { rows: countRows }] = await Promise.all([
-      db.execute({ sql: `${baseSelect} LIMIT ? OFFSET ?`, args: [...args, pag.page_size, pag.offset] }),
+      db.execute({ sql: select, args: [...args, pag.page_size, pag.offset] }),
       db.execute({ sql: `SELECT COUNT(*) AS total FROM marketplace_pos p ${where}`, args }),
     ]);
     res.json({
@@ -989,4 +1010,4 @@ async function pocUsers(req, res, next) {
   } catch (err) { next(err); }
 }
 
-module.exports = { list, updateOne, bulkUpdate, countsByVendor, countsByPoc, grnAppointments, grnAppointmentCounts, grnExpiryCount, pocUsers };
+module.exports = { SORT_COLUMNS, list, updateOne, bulkUpdate, countsByVendor, countsByPoc, grnAppointments, grnAppointmentCounts, grnExpiryCount, pocUsers };
